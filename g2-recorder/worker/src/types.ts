@@ -1,0 +1,90 @@
+export type Status =
+  | 'recording' // chunks are still arriving
+  | 'processing' // closed, transcription running
+  | 'transcribed' // transcript ready; delivery pending or not configured
+  | 'delivered' // webhook accepted the transcript
+  | 'undelivered' // webhook kept failing; transcript is still available to pull
+  | 'empty'; // nothing worth sending (no audio or no speech)
+
+export interface Meta {
+  id: string;
+  title: string;
+  source: string;
+  tz: string;
+  continues?: string;
+  /** Public origin of the Worker, captured at creation, used to build links. */
+  origin: string;
+  status: Status;
+  createdAt: number;
+  startedAt: number;
+  lastActivityAt: number;
+  finishedAt?: number;
+  finishReason?: string;
+  chunks: number;
+  bytes: number;
+  audioMs: number;
+  spanMs: number;
+  pendingChunks: number;
+  failedChunks: number;
+  words: number;
+  language?: string;
+  deliverAttempts: number;
+  deliveredAt?: number;
+  deliverError?: string;
+}
+
+/** One uploaded audio segment. Short keys: there can be thousands per session. */
+export interface ChunkRec {
+  /** start, epoch ms */
+  s: number;
+  /** duration, ms */
+  d: number;
+  /** size, bytes */
+  b: number;
+  /** p = pending, d = done, s = skipped (silence), f = failed */
+  st: 'p' | 'd' | 's' | 'f';
+  /** transcription attempts */
+  a: number;
+  /** text */
+  t?: string;
+  /** detected language */
+  l?: string;
+  /** last error */
+  e?: string;
+}
+
+export interface CreateInput {
+  id: string;
+  title?: string;
+  source?: string;
+  tz?: string;
+  startedAt?: number;
+  continues?: string;
+}
+
+export interface DeliveryPayload {
+  type: 'recording.transcript';
+  version: 1;
+  source: string;
+  /** Short, safe summary line. The transcript itself is in `transcript`. */
+  text: string;
+  session_id: string;
+  title: string;
+  started_at: string;
+  ended_at: string;
+  timezone: string;
+  duration_seconds: number;
+  audio_seconds: number;
+  word_count: number;
+  language?: string;
+  incomplete: boolean;
+  transcript: string;
+  transcript_url: string;
+  audio_url: string;
+}
+
+export interface DeliverResult {
+  ok: boolean;
+  status: number;
+  detail?: string;
+}

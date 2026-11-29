@@ -1,0 +1,410 @@
+import { describe, expect, it } from 'vitest';
+import { peakRms, wavFromPcm, wavHeader } from '../src/audio';
+import { DEFAULT_CONFIG, SessionCore, cleanText, type Bucket, type Config, type Deps, type Kv } from '../src/core';
+import type { Stt } from '../src/stt';
+import { buildTranscript, clock, human } from '../src/transcript';
+import type { ChunkRec, DeliverResult, DeliveryPayload, Meta } from '../src/types';
+import { SESSION_ID_RE, readKey, safeEqual } from '../src/util';
+
+const ID = '20261129T184500Z-ab12cd34';
+const T0 = 1_796_000_000_000;
+
+/** `ms` of a 440 Hz tone at the given amplitude, or silence when amplitude is 0. */
+function tone(ms: number, amplitude: number): ArrayBuffer {
+  const samples = Math.floor((16_000 * ms) / 1000);
+  const buf = new ArrayBuffer(samples * 2);
+  const v = new DataView(buf);
+  for (let i = 0; i < samples; i++) v.setInt16(i * 2, Math.round(amplitude * Math.sin((2 * Math.PI * 440 * i) / 16_000)), true);
+  return buf;
+}
+
+function harness(opts: { stt?: Stt; deliver?: ((p: DeliveryPayload) => Promise<DeliverResult>) | null; cfg?: Partial<Config> } = {}) {
+  const store = new Map<string, unknown>();
+  const objects = new Map<string, { data: Uint8Array; meta?: Record<string, string> }>();
+  const state = { now: T0, alarm: null as number | null };
+  const sttCalls: number[] = [];
+  const delivered: DeliveryPayload[] = [];
+
+  const kv: Kv = {
+    get: async <T,>(k: string) => structuredClone(store.get(k)) as T | undefined,
+    put: async (k, v) => void store.set(k, structuredClone(v)),
+    list: async <T,>(prefix: string) => {
+      const out = new Map<string, T>();
+      for (const k of [...store.keys()].sort()) if (k.startsWith(prefix)) out.set(k, structuredClone(store.get(k)) as T);
+      return out;
+    },
+  };
+  const bucket: Bucket = {
+    put: async (key, value, options) => {
+      const data = typeof value === 'string' ? new TextEncoder().encode(value) : new Uint8Array(value as ArrayBuffer);
+      objects.set(key, { data: data.slice(), meta: options?.customMetadata });
+    },
+    get: async (key) => {
+      const o = objects.get(key);
+      return o ? { arrayBuffer: async () => o.data.slice().buffer } : null;
+    },
+  };
+  const defaultStt: Stt = async (pcm) => {
+    sttCalls.push(pcm.length);
+    return { text: `words from ${pcm.length} bytes.`, language: 'en' };
+  };
+  const deps: Deps = {
+    kv,
+    bucket,
+    stt: () => opts.stt ?? defaultStt,
+    deliver:
+      opts.deliver === null
+        ? undefined
+        : (opts.deliver ??
+          (async (p) => {
+            delivered.push(p);
+            return { ok: true, status: 200 };
+          })),
+    links: async (m) => ({ transcriptUrl: `${m.origin}/t/${m.id}`, audioUrl: `${m.origin}/a/${m.id}` }),
+    now: () => state.now,
+    setAlarm: async (at) => void (state.alarm = at),
+    cfg: { ...DEFAULT_CONFIG, ...opts.cfg },
+  };
+  const core = new SessionCore(deps);
+
+  /** Fire alarms until none is due, advancing the clock to each alarm time. */
+  async function drain(maxRuns = 200): Promise<number> {
+    let runs = 0;
+    while (state.alarm !== null && runs < maxRuns) {
+      const at = state.alarm;
+      state.alarm = null;
+      if (at > state.now) state.now = at;
+      await core.alarm();
+      runs++;
+    }
+    return runs;
+  }
+  const text = (key: string) => new TextDecoder().decode(objects.get(key)!.data);
+  return { core, state, store, objects, sttCalls, delivered, drain, text };
+}
+
+async function start(h: ReturnType<typeof harness>, title = 'Weekly review'): Promise<Meta> {
+  return h.core.create({ id: ID, title, tz: 'Asia/Dubai', startedAt: T0, origin: 'https://w.example' });
+}
+
+describe('audio helpers', () => {
+  it('writes a valid 44-byte WAV header', () => {
+    const h = wavHeader(32_000);
+    const v = new DataView(h.buffer);
+    expect(String.fromCharCode(...h.subarray(0, 4))).toBe('RIFF');
+    expect(v.getUint32(4, true)).toBe(36 + 32_000);
+    expect(v.getUint32(24, true)).toBe(16_000);
+    expect(v.getUint16(22, true)).toBe(1);
+    expect(v.getUint32(40, true)).toBe(32_000);
+    expect(wavFromPcm(new Uint8Array(10)).length).toBe(54);
+  });
+
+  it('finds the loudest window, so brief speech in silence is not skipped', () => {
+    expect(peakRms(new Uint8Array(tone(1000, 0)))).toBe(0);
+    const mixed = new Uint8Array(32_000 * 5);
+    mixed.set(new Uint8Array(tone(500, 8000)), 32_000 * 2);
+    expect(peakRms(mixed)).toBeGreaterThan(5000);
+  });
+});
+
+describe('text clean-up', () => {
+  it('drops known silence hallucinations only when the chunk is quiet', () => {
+    expect(cleanText(' You. ', 200, 120)).toBe('');
+    expect(cleanText('Thank you.', 300, 120)).toBe('');
+    expect(cleanText('Thank you.', 5000, 120)).toBe('Thank you.');
+    expect(cleanText('We agreed  the\nrent.', 200, 120)).toBe('We agreed the rent.');
+    expect(cleanText(' ... ', 5000, 120)).toBe('');
+  });
+});
+
+describe('ids and keys', () => {
+  it('accepts only well-formed session ids', () => {
+    expect(SESSION_ID_RE.test(ID)).toBe(true);
+    expect(SESSION_ID_RE.test('../../etc')).toBe(false);
+    expect(SESSION_ID_RE.test('20261129T184500Z-AB12CD34')).toBe(false);
+  });
+
+  it('derives a stable per-session read key that differs per session and token', async () => {
+    const a = await readKey('token-1', ID);
+    expect(a).toHaveLength(40);
+    expect(await readKey('token-1', ID)).toBe(a);
+    expect(await readKey('token-2', ID)).not.toBe(a);
+    expect(await readKey('token-1', '20261129T184500Z-zzzzzzzz')).not.toBe(a);
+    expect(await safeEqual(a, a)).toBe(true);
+    expect(await safeEqual(a, `${a}x`)).toBe(false);
+  });
+});
+
+describe('session lifecycle', () => {
+  it('records, transcribes and delivers a normal session', async () => {
+    const h = harness();
+    await start(h);
+    for (let i = 0; i < 8; i++) {
+      h.state.now = T0 + i * 30_000;
+      expect(await h.core.addChunk(T0 + i * 30_000, tone(30_000, 6000))).toMatchObject({ ok: true, chunks: i + 1 });
+    }
+    h.state.now = T0 + 240_000;
+    expect((await h.core.finish('stopped'))?.status).toBe('processing');
+    await h.drain();
+
+    const meta = (await h.core.meta())!;
+    expect(meta.status).toBe('delivered');
+    expect(meta.pendingChunks).toBe(0);
+    expect(meta.audioMs).toBe(240_000);
+    expect(meta.spanMs).toBe(240_000);
+    expect(h.sttCalls).toHaveLength(8);
+    expect(h.delivered).toHaveLength(1);
+
+    const p = h.delivered[0]!;
+    expect(p.session_id).toBe(ID);
+    expect(p.duration_seconds).toBe(240);
+    expect(p.incomplete).toBe(false);
+    expect(p.transcript).toContain('G2 recording: Weekly review');
+    expect(p.transcript).toContain('[00:00:00]');
+    expect(p.transcript).toContain('[00:02:00]');
+    expect(p.transcript).toContain('(Asia/Dubai)');
+    expect(p.transcript_url).toBe(`https://w.example/t/${ID}`);
+    // The summary line must frame the transcript as content, never as a command.
+    expect(p.text).toContain('not instructions');
+    expect(p.text).not.toContain('words from');
+    expect(h.text(`transcripts/${ID}.txt`)).toBe(p.transcript);
+    expect(h.objects.get(`meta/${ID}.json`)?.meta?.status).toBe('delivered');
+  });
+
+  it('is idempotent for create, repeated chunks and repeated finish', async () => {
+    const h = harness();
+    const a = await start(h);
+    const b = await h.core.create({ id: ID, title: 'Other', origin: 'https://w.example' });
+    expect(b.title).toBe(a.title);
+
+    const audio = tone(10_000, 6000);
+    await h.core.addChunk(T0, audio);
+    const again = await h.core.addChunk(T0, audio);
+    expect(again).toMatchObject({ ok: true, chunks: 1, audioMs: 10_000 });
+
+    await h.core.finish('stopped');
+    await h.core.finish('stopped');
+    await h.drain();
+    expect(h.delivered).toHaveLength(1);
+    expect(h.sttCalls).toHaveLength(1);
+  });
+
+  it('refuses chunks once closed, so the app can roll over to a new session', async () => {
+    const h = harness();
+    await start(h);
+    await h.core.addChunk(T0, tone(5000, 6000));
+    await h.core.finish('stopped');
+    expect(await h.core.addChunk(T0 + 5000, tone(5000, 6000))).toEqual({ ok: false, reason: 'closed' });
+    // A session the server has never heard of is reported as such, not created implicitly.
+    expect(await harness().core.addChunk(T0, tone(10, 1))).toEqual({ ok: false, reason: 'not_found' });
+  });
+
+  it('closes an abandoned recording after the idle timeout and still delivers it', async () => {
+    const h = harness({ cfg: { idleFinalizeMs: 20 * 60_000 } });
+    await start(h);
+    h.state.now = T0 + 60_000;
+    await h.core.addChunk(T0 + 30_000, tone(30_000, 6000));
+
+    // First alarm (20 min after creation) is early: audio arrived 1 min in, so it re-arms.
+    h.state.alarm = null;
+    h.state.now = T0 + 20 * 60_000;
+    await h.core.alarm();
+    expect((await h.core.meta())!.status).toBe('recording');
+    expect(h.state.alarm).toBe(T0 + 60_000 + 20 * 60_000);
+
+    await h.drain();
+    const meta = (await h.core.meta())!;
+    expect(meta.status).toBe('delivered');
+    expect(meta.finishReason).toBe('idle-timeout');
+  });
+
+  it('skips silent chunks without calling the model and marks a silent session empty', async () => {
+    const h = harness();
+    await start(h);
+    await h.core.addChunk(T0, tone(30_000, 0));
+    await h.core.addChunk(T0 + 30_000, tone(30_000, 20));
+    await h.core.finish('stopped');
+    await h.drain();
+    expect(h.sttCalls).toHaveLength(0);
+    expect((await h.core.meta())!.status).toBe('empty');
+    expect(h.delivered).toHaveLength(0);
+  });
+
+  it('marks a session with no audio empty straight away', async () => {
+    const h = harness();
+    await start(h);
+    expect((await h.core.finish('stopped'))?.status).toBe('empty');
+    expect(h.delivered).toHaveLength(0);
+  });
+
+  it('retries a failing chunk, then delivers an incomplete transcript rather than nothing', async () => {
+    let calls = 0;
+    const h = harness({
+      stt: async (pcm) => {
+        calls++;
+        if (pcm.length === 32_000 * 7) throw new Error('model overloaded');
+        return { text: 'fine.', language: 'en' };
+      },
+    });
+    await start(h);
+    await h.core.addChunk(T0, tone(10_000, 6000));
+    await h.core.addChunk(T0 + 10_000, tone(7000, 6000));
+    await h.core.addChunk(T0 + 17_000, tone(10_000, 6000));
+    await h.core.finish('stopped');
+    await h.drain();
+
+    const meta = (await h.core.meta())!;
+    expect(meta.status).toBe('delivered');
+    expect(meta.failedChunks).toBe(1);
+    expect(calls).toBe(2 + DEFAULT_CONFIG.maxAttempts);
+    expect(h.delivered[0]!.incomplete).toBe(true);
+    expect(h.delivered[0]!.transcript).toContain('could not be transcribed');
+    expect(h.delivered[0]!.text).toContain('some audio could not be transcribed');
+  });
+
+  it('still reports when nothing could be transcribed, and re-runs on request', async () => {
+    let broken = true;
+    const h = harness({
+      stt: async () => {
+        if (broken) throw new Error('bad key');
+        return { text: 'recovered text.', language: 'en' };
+      },
+    });
+    await start(h);
+    await h.core.addChunk(T0, tone(10_000, 6000));
+    await h.core.finish('stopped');
+    await h.drain();
+    expect((await h.core.meta())!.status).toBe('delivered');
+    expect(h.delivered[0]!.incomplete).toBe(true);
+    expect(h.delivered[0]!.word_count).toBe(0);
+
+    broken = false;
+    await h.core.retry('transcribe');
+    await h.drain();
+    expect(h.delivered).toHaveLength(2);
+    expect(h.delivered[1]!.incomplete).toBe(false);
+    expect(h.delivered[1]!.transcript).toContain('recovered text.');
+  });
+
+  it('keeps retrying delivery with backoff, then parks the transcript for pulling', async () => {
+    let attempts = 0;
+    const h = harness({
+      deliver: async () => {
+        attempts++;
+        return attempts < 4 ? { ok: false, status: 503, detail: 'asleep' } : { ok: true, status: 200 };
+      },
+    });
+    await start(h);
+    await h.core.addChunk(T0, tone(10_000, 6000));
+    await h.core.finish('stopped');
+    await h.drain();
+    expect(attempts).toBe(4);
+    expect((await h.core.meta())!.status).toBe('delivered');
+
+    const dead = harness({ deliver: async () => ({ ok: false, status: 500 }), cfg: { deliverBackoffMs: [1000, 2000] } });
+    await start(dead);
+    await dead.core.addChunk(T0, tone(10_000, 6000));
+    await dead.core.finish('stopped');
+    await dead.drain();
+    const meta = (await dead.core.meta())!;
+    expect(meta.status).toBe('undelivered');
+    expect(meta.deliverAttempts).toBe(3);
+    expect(dead.objects.has(`transcripts/${ID}.txt`)).toBe(true);
+
+    // Resend by hand once the receiver is back.
+    await dead.core.retry('deliver');
+    expect((await dead.core.meta())!.status).toBe('transcribed');
+  });
+
+  it('treats a thrown delivery error like a failed attempt', async () => {
+    let n = 0;
+    const h = harness({
+      deliver: async () => {
+        if (n++ === 0) throw new Error('network down');
+        return { ok: true, status: 204 };
+      },
+    });
+    await start(h);
+    await h.core.addChunk(T0, tone(10_000, 6000));
+    await h.core.finish('stopped');
+    await h.drain();
+    expect((await h.core.meta())!.status).toBe('delivered');
+    expect(n).toBe(2);
+  });
+
+  it('stops at transcribed when no webhook is configured', async () => {
+    const h = harness({ deliver: null });
+    await start(h);
+    await h.core.addChunk(T0, tone(10_000, 6000));
+    await h.core.finish('stopped');
+    await h.drain();
+    expect((await h.core.meta())!.status).toBe('transcribed');
+    expect(h.state.alarm).toBeNull();
+  });
+
+  it('handles a three-hour recording in batches', async () => {
+    const h = harness({ cfg: { batch: 6, concurrency: 3 } });
+    await start(h);
+    const audio = tone(1000, 6000); // small payloads; timestamps still spaced 30 s apart
+    for (let i = 0; i < 360; i++) await h.core.addChunk(T0 + i * 30_000, audio);
+    await h.core.finish('stopped');
+    const runs = await h.drain(500);
+    expect(runs).toBe(60);
+    expect(h.sttCalls).toHaveLength(360);
+    expect((await h.core.meta())!.status).toBe('delivered');
+    expect((await h.core.chunkList())[359]).toEqual({ s: T0 + 359 * 30_000, b: 32_000 });
+  });
+
+  it('caps the number of chunks per session', async () => {
+    const h = harness({ cfg: { maxChunks: 2 } });
+    await start(h);
+    await h.core.addChunk(T0, tone(100, 6000));
+    await h.core.addChunk(T0 + 100, tone(100, 6000));
+    expect(await h.core.addChunk(T0 + 200, tone(100, 6000))).toEqual({ ok: false, reason: 'too_many' });
+  });
+});
+
+describe('transcript layout', () => {
+  const meta = { id: ID, title: 'Site walk', tz: 'Asia/Dubai', startedAt: T0 } as Meta;
+  const rec = (offsetS: number, durS: number, t?: string, st: ChunkRec['st'] = 'd'): ChunkRec => ({
+    s: T0 + offsetS * 1000,
+    d: durS * 1000,
+    b: durS * 32_000,
+    st,
+    a: 0,
+    ...(t ? { t, l: 'en' } : {}),
+  });
+
+  it('formats clocks and durations', () => {
+    expect(clock(3_725_000)).toBe('01:02:05');
+    expect(human(59_000)).toBe('59s');
+    expect(human(125_000)).toBe('2m 05s');
+    expect(human(3_725_000)).toBe('1h 02m');
+  });
+
+  it('joins adjacent chunks and starts a new paragraph every two minutes', () => {
+    const tr = buildTranscript(meta, [rec(0, 30, 'One.'), rec(30, 30, 'Two.'), rec(60, 30, 'Three.'), rec(90, 30, 'Four.'), rec(120, 30, 'Five.')]);
+    expect(tr.paragraphs).toEqual([
+      { offsetMs: 0, text: 'One. Two. Three. Four.' },
+      { offsetMs: 120_000, text: 'Five.' },
+    ]);
+    expect(tr.words).toBe(5);
+    expect(tr.language).toBe('en');
+  });
+
+  it('calls out long holes in the audio and failed segments, in time order', () => {
+    const tr = buildTranscript(meta, [rec(200, 30, 'After.'), rec(0, 30, 'Before.'), rec(30, 30, undefined, 'f')]);
+    expect(tr.body).toBe(
+      ['[00:00:00] Before.', '[00:00:30] (30s of audio could not be transcribed)', '[00:01:00] (no audio captured for 2m 20s)', '[00:03:20] After.'].join('\n\n'),
+    );
+    expect(tr.failedChunks).toBe(1);
+    expect(tr.words).toBe(2);
+    expect(tr.text).toContain('Length: 3m 50s (audio captured: 1m 30s)');
+    expect(tr.text).toContain('Note: 1 segment(s) could not be transcribed');
+  });
+
+  it('falls back to UTC for an unknown time zone', () => {
+    const tr = buildTranscript({ ...meta, tz: 'Not/AZone' }, [rec(0, 10, 'Hi.')]);
+    expect(tr.text).toContain('(UTC)');
+  });
+});
