@@ -1,0 +1,6 @@
+node_modules/
+dist/
+dist-manifest/
+*.ehpk
+.wrangler/
+.dev.vars
