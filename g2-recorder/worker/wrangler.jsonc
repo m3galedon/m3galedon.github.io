@@ -19,6 +19,10 @@
   "vars": {
     // Close a recording that has received no audio for this many minutes, then transcribe and send it.
     "IDLE_FINALIZE_MINUTES": "20",
+    // Largest webhook message, in bytes; "0" means no limit. The receiver here cuts
+    // messages off at about 4 KB, so each one carries the links and the opening of
+    // the transcript, and the receiver fetches the rest from transcript_url.
+    "DELIVERY_MAX_BYTES": "3500",
     // "workers-ai" (default) or "openai-compatible" (needs STT_API_BASE, STT_MODEL and the STT_API_KEY secret).
     "STT_PROVIDER": "workers-ai",
     "STT_MODEL": "@cf/openai/whisper-large-v3-turbo",

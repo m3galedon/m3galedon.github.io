@@ -37,6 +37,7 @@ export interface Env extends SttEnv {
   DELIVERY_WEBHOOK_URL?: string;
   DELIVERY_WEBHOOK_TOKEN?: string;
   IDLE_FINALIZE_MINUTES?: string;
+  DELIVERY_MAX_BYTES?: string;
   SILENCE_RMS?: string;
   STT_LANGUAGE?: string;
   STT_LANGUAGES?: string;
@@ -52,6 +53,7 @@ function configFromEnv(env: Env): Config {
     ...DEFAULT_CONFIG,
     idleFinalizeMs: clampInt(env.IDLE_FINALIZE_MINUTES, 20, 1, 240) * 60_000,
     silenceRms: clampInt(env.SILENCE_RMS, DEFAULT_CONFIG.silenceRms, 0, 20_000),
+    deliverMaxBytes: clampInt(env.DELIVERY_MAX_BYTES, 0, 0, 50_000_000),
     ...(env.STT_LANGUAGE ? { language: env.STT_LANGUAGE } : {}),
     languages: env.STT_LANGUAGES === undefined ? DEFAULT_LANGUAGES : parseLanguageList(env.STT_LANGUAGES),
     minLanguageProbability: clampInt(env.STT_MIN_LANGUAGE_CONFIDENCE, 50, 0, 100) / 100,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { peakRms, wavFromPcm, wavHeader } from '../src/audio';
-import { DEFAULT_CONFIG, SessionCore, cleanText, type Bucket, type Config, type Deps, type Kv } from '../src/core';
+import { DEFAULT_CONFIG, SessionCore, cleanText, type Bucket, type Config, type Deps, type Kv, fitPayload, payloadBytes } from '../src/core';
 import type { Stt } from '../src/stt';
 import { buildTranscript, clock, human } from '../src/transcript';
 import type { ChunkRec, DeliverResult, DeliveryPayload, Meta } from '../src/types';
@@ -431,6 +431,70 @@ describe('session lifecycle', () => {
     await h.drain();
     expect(calls).toBe(2); // first try and one retry later; never the compact resend
     expect((await h.core.meta())!.status).toBe('undelivered');
+  });
+
+  it('keeps every message under the receiver\'s size limit, with the link ahead of the text', async () => {
+    const bodies: string[] = [];
+    const h = harness({
+      cfg: { deliverMaxBytes: 3500 },
+      stt: async () => ({ text: 'word '.repeat(400).trim(), language: 'en' }), // ~2,000 characters per part
+      deliver: async (p) => {
+        bodies.push(JSON.stringify(p));
+        return { ok: true, status: 200 };
+      },
+    });
+    await start(h);
+    for (let i = 0; i < 28; i++) await h.core.addChunk(T0 + i * 30_000, tone(1000, 6000)); // a 14-minute meeting
+    await h.core.finish('stopped');
+    await h.drain();
+
+    expect(bodies).toHaveLength(1);
+    const body = bodies[0]!;
+    const sent = JSON.parse(body) as DeliveryPayload;
+    expect(new TextEncoder().encode(body).length).toBeLessThanOrEqual(3500);
+    expect(sent.transcript_truncated).toBe(true);
+    expect(sent.transcript_url).toBe(`https://w.example/t/${ID}`);
+    expect(sent.word_count).toBe(28 * 400); // counts describe the whole recording
+    expect(sent.transcript).toContain('G2 recording: Weekly review');
+    expect(sent.transcript.endsWith('[Cut here to fit. The full transcript is at transcript_url.]')).toBe(true);
+    expect(sent.text).toContain('fetch the full transcript from transcript_url');
+    // A receiver that cuts the message at 4 KB, or even much earlier, still has the link.
+    expect(body.indexOf('"transcript_url"')).toBeLessThan(body.indexOf('"transcript":'));
+    expect(body.slice(0, 1500)).toContain(`https://w.example/t/${ID}`);
+    // The stored transcript is whole; only the message was shortened.
+    expect(h.text(`transcripts/${ID}.txt`).length).toBeGreaterThan(50_000);
+  });
+
+  it('leaves a short recording untouched under a size limit', async () => {
+    const h = harness({ cfg: { deliverMaxBytes: 3500 } });
+    await start(h);
+    await h.core.addChunk(T0, tone(10_000, 6000));
+    await h.core.finish('stopped');
+    await h.drain();
+    expect(h.delivered[0]!.transcript_truncated).toBe(false);
+    expect(h.delivered[0]!.transcript).toBe(h.text(`transcripts/${ID}.txt`));
+    expect(h.delivered[0]!.text).not.toContain('only the opening');
+  });
+
+  it('measures the limit in bytes, so Arabic and Hindi text is cut correctly too', async () => {
+    const h = harness();
+    await start(h);
+    await h.core.addChunk(T0, tone(10_000, 6000));
+    await h.core.finish('stopped');
+    await h.drain();
+    const base = h.delivered[0]!;
+    for (const sample of ['نبدأ الاجتماع يوم الأحد القادم. ', 'ठीक है, हम सोमवार को मिलेंगे। ', 'quote " and \\ and\nnew lines. ', '😀😀😀😀😀😀😀😀']) {
+      const long = { ...base, transcript: sample.repeat(600) };
+      expect(payloadBytes(long)).toBeGreaterThan(3500);
+      const fitted = fitPayload(long, 3500);
+      expect(payloadBytes(fitted)).toBeLessThanOrEqual(3500);
+      expect(fitted.transcript_truncated).toBe(true);
+      expect(fitted.transcript.length).toBeGreaterThan(200);
+      // Still valid text: no character split in half.
+      expect(JSON.parse(JSON.stringify(fitted)).transcript).toBe(fitted.transcript);
+      expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(fitted.transcript)).toBe(false);
+    }
+    expect(fitPayload(base, 0)).toBe(base);
   });
 
   it('treats a thrown delivery error like a failed attempt', async () => {
