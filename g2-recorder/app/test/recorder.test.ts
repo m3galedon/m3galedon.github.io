@@ -318,6 +318,33 @@ describe('recorder', () => {
     expect(r.server.sessions.get(id)!.finished).toBeUndefined();
   });
 
+  it('can discard a recording whose uploads are stuck, and start a fresh one', async () => {
+    const r = rig();
+    r.server.offline = true;
+    await r.recorder.start();
+    r.speak(65_000);
+    void r.recorder.stop(); // hangs in "saving": nothing can upload
+    await settle();
+    expect(r.recorder.state.phase).toBe('stopping');
+    expect(r.recorder.state.upload.pending).toBe(3);
+
+    await r.recorder.discard();
+    await settle();
+    expect(r.recorder.state.phase).toBe('idle');
+    expect(r.recorder.state.upload.pending).toBe(0);
+    expect(r.saved.at(-1)).toBeNull();
+    expect(r.server.calls.some((c) => c.startsWith('finish:'))).toBe(false);
+
+    // The abandoned stop() must not come back to life once the network returns.
+    r.server.offline = false;
+    await r.recorder.start('Second try');
+    r.speak(31_000);
+    await r.recorder.stop();
+    expect(r.recorder.state.result?.kind).toBe('sent');
+    expect(r.server.sessions.size).toBe(1);
+    expect([...r.server.sessions.values()][0]!.desc.title).toBe('Second try');
+  });
+
   it('ignores audio and repeated commands outside a recording', async () => {
     const r = rig();
     r.recorder.pushFrame(pcm(100, 6000));

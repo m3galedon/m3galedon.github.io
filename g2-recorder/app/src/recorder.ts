@@ -330,6 +330,30 @@ export class Recorder {
     this.changed();
   }
 
+  /**
+   * Give up on the current recording: stop the microphone and forget audio that has
+   * not been uploaded. Whatever already reached the server is closed and sent by its
+   * idle timeout. This is the way out when uploads cannot get through.
+   */
+  async discard(): Promise<void> {
+    if (this.state.phase !== 'recording' && this.state.phase !== 'stopping') return;
+    this.generation++;
+    await this.d.mic.stop().catch(() => undefined);
+    this.segmenter.reset();
+    this.uploader.clear();
+    this.d.persist(null);
+    Object.assign(this.state, {
+      phase: 'idle',
+      sessionId: null,
+      startedAt: null,
+      capturedMs: 0,
+      server: null,
+      result: null,
+      notice: 'Recording discarded.',
+    } satisfies Partial<RecorderState>);
+    this.changed();
+  }
+
   /** Return to the start screen after the result was shown. */
   acknowledge(): void {
     if (this.state.phase !== 'done') return;

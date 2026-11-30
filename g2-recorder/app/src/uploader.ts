@@ -106,6 +106,15 @@ export class Uploader {
     this.created.add(sessionId);
   }
 
+  /** Throw away everything still waiting to upload (the user discarded the recording). */
+  clear(): void {
+    this.queue = [];
+    this.queuedBytes = 0;
+    this.stats.lastError = null;
+    this.refresh();
+    this.wake?.();
+  }
+
   dispose(): void {
     this.stopped = true;
     this.wake?.();
@@ -136,8 +145,10 @@ export class Uploader {
             continue;
           }
           rollovers = 0;
-          this.queue.shift();
-          this.queuedBytes -= item.pcm.length;
+          if (this.queue[0] === item) {
+            this.queue.shift();
+            this.queuedBytes -= item.pcm.length;
+          }
           this.stats.uploadedMs += item.pcm.length / BYTES_PER_MS;
           this.stats.lastOkAt = this.hooks.now();
           this.stats.lastError = null;
