@@ -119,6 +119,8 @@ Worker variables, in `worker/wrangler.jsonc`:
 
 **Names to spell correctly are a secret, never code.** Add the repository secret `G2R_STT_NAMES` with one name per line (commas also work). The next deploy copies it into the Worker secret `STT_NAMES`, and the Worker adds it to the speech model's prompt as `Names: A, B, C.` after `STT_PROMPT`. The list is never written to the repository, the logs, the `/health` answer or the webhook. Whisper reads only about 800 characters of prompt, so names past that are left out; put the most important first. To change the list, edit the secret and run the workflow. To remove it, delete the secret and run `npx wrangler secret delete STT_NAMES` from `worker/` (an empty secret leaves the Worker's copy unchanged).
 
+**Names and terms can also be synced automatically.** `PUT /v1/vocabulary` with the app token and a plain-text body (one entry per line) replaces a private list kept in R2 under `private/`. The Worker adds it to the prompt after the `STT_NAMES` secret, so the secret's names come first. `GET /v1/vocabulary` answers only the number of entries and when the list was last written, never the list itself, and `DELETE` clears it. A daily scheduled Claude task fills it from Granola (glossary terms and the names of recent meeting attendees, most frequent first). The list is never written to the repository or the logs.
+
 To use a different speech model (for example a larger Whisper or a hosted transcription API), set `STT_PROVIDER=openai-compatible`, `STT_API_BASE`, `STT_MODEL`, and the secret `STT_API_KEY`. No code change.
 
 **Old audio is deleted automatically.** Each deploy sets one R2 lifecycle rule that removes objects under `audio/` after 30 days. Transcripts (`transcripts/`) and the session list are never deleted. Change the number with the repository variable `G2R_AUDIO_RETENTION_DAYS`; `0` keeps audio forever. After the audio is gone, the audio link answers 410, the transcript link and "Send again" keep working, and a re-transcribe request is refused so the existing transcript is not lost.
@@ -134,6 +136,7 @@ To use a different speech model (for example a larger Whisper or a hosted transc
 
 ## Privacy
 
+- The synced vocabulary lives only in the R2 bucket, under `private/vocabulary.txt`, and is never returned by any route.
 - The names list lives only in the `G2R_STT_NAMES` repository secret and the Worker secret `STT_NAMES`. Secrets are encrypted, hidden from logs, and not given to workflows run from forks.
 - The app token is entered on the phone and stored by the Even app. It is never in this repository or in the package.
 - The Worker address is injected at build time from the workflow, so it is not in the source either. It is inside the built `.ehpk`, and workflow artifacts of a public repository can be downloaded by any signed-in GitHub user. The address alone gives no access: every route except `/health` needs the token.

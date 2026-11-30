@@ -26,7 +26,7 @@ interface Hook {
   body: Record<string, any>;
 }
 
-const sttRequests: Array<{ bytes: number; wav: boolean; auth: string }> = [];
+const sttRequests: Array<{ bytes: number; wav: boolean; auth: string; prompt: string }> = [];
 const hooks: Hook[] = [];
 let fake: Server;
 let wrangler: ChildProcess;
@@ -60,7 +60,8 @@ beforeAll(async () => {
     req.on('end', () => {
       const body = Buffer.concat(parts);
       if (req.url === '/v1/audio/transcriptions') {
-        const n = sttRequests.push({ bytes: body.length, wav: body.includes('RIFF') && body.includes('WAVEfmt '), auth: req.headers.authorization ?? '' });
+        const prompt = /name="prompt"\r\n\r\n([^\r]*)\r\n/.exec(body.toString('latin1'))?.[1] ?? '';
+        const n = sttRequests.push({ bytes: body.length, wav: body.includes('RIFF') && body.includes('WAVEfmt '), auth: req.headers.authorization ?? '', prompt });
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ text: `Spoken part ${n}.`, language: 'en' }));
       } else if (req.url === '/hook') {
@@ -143,6 +144,26 @@ describe('worker over HTTP', () => {
   });
 });
 
+describe('the private vocabulary', () => {
+  const auth = { authorization: `Bearer ${APP_TOKEN}` };
+
+  it('needs the app token and never returns the list', async () => {
+    expect((await fetch(`${BASE}/v1/vocabulary`)).status).toBe(401);
+    expect((await fetch(`${BASE}/v1/vocabulary`, { method: 'PUT', body: 'x' })).status).toBe(401);
+    const put = await fetch(`${BASE}/v1/vocabulary`, { method: 'PUT', headers: auth, body: 'Zorblat Quix\nKEZAD\n\n' });
+    expect(await put.json()).toEqual({ ok: true, entries: 2 });
+    const got = await fetch(`${BASE}/v1/vocabulary`, { headers: auth });
+    const text = await got.text();
+    expect(JSON.parse(text)).toMatchObject({ entries: 2 });
+    expect(text).not.toContain('Zorblat');
+  });
+
+  it('refuses a list that is too large', async () => {
+    const res = await fetch(`${BASE}/v1/vocabulary`, { method: 'PUT', headers: auth, body: 'a'.repeat(70_000) });
+    expect(res.status).toBe(413);
+  });
+});
+
 describe('a full recording, app to webhook', () => {
   const api = new Api(BASE, APP_TOKEN);
   // The app's clock is driven by hand so 95 s of "speech" takes a moment, not 95 s.
@@ -180,6 +201,11 @@ describe('a full recording, app to webhook', () => {
     expect(recorder.state.upload.uploadedMs).toBe(95_000);
 
     hook = await until('the webhook call', () => hooks.find((h) => h.body.session_id === sessionId), 10_000);
+  });
+
+  it('gives the speech model the private vocabulary as its prompt', () => {
+    expect(sttRequests.length).toBeGreaterThan(0);
+    for (const r of sttRequests) expect(r.prompt).toBe('Names: Zorblat Quix, KEZAD.');
   });
 
   it('sends the webhook an authenticated, signed, well-formed payload', () => {
