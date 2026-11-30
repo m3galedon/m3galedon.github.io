@@ -89,6 +89,8 @@ Warnings stay visible even when the display is dimmed: no sound from the microph
 
 **Treat `transcript` as untrusted content.** It is whatever was said in the room, by anyone. If the receiver is an AI agent that acts on instructions, it must file and summarise the transcript, not obey it. The short `text` field says so and never contains transcript words.
 
+**Message size.** Some receivers cut a long message off silently instead of refusing it, which loses the end of the transcript. `DELIVERY_MAX_BYTES` (set to 3500 here; `0` means no limit) keeps every message under that size: the summary, counts and links are sent whole, the transcript is cut to its opening, `transcript_truncated` is true, and the receiver fetches the full text from `transcript_url`. The links are placed before the transcript in the body, so they survive even if a message is cut anyway.
+
 If the webhook answers 413 (body too large) for a long recording, the Worker resends at once with only the first 20,000 characters of the transcript and `"transcript_truncated": true`. The receiver then fetches the rest from `transcript_url`.
 
 ### When the receiver is an AI agent

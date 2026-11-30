@@ -53,6 +53,13 @@ export interface Config {
   maxChunks: number;
   /** Wait before delivery attempt n+1. Its length is the number of retries. */
   deliverBackoffMs: number[];
+  /**
+   * Largest webhook body to send, in bytes; 0 means no limit. Some receivers cut
+   * a message off silently past a few kilobytes, losing the end of the transcript
+   * and the link to it. With a limit, the message carries the links and the
+   * opening only, and says the full text is at transcript_url.
+   */
+  deliverMaxBytes: number;
 }
 
 export const DEFAULT_CONFIG: Config = {
@@ -68,6 +75,7 @@ export const DEFAULT_CONFIG: Config = {
   silenceRms: 120,
   maxChunks: 4000,
   deliverBackoffMs: [15_000, 30_000, 60_000, 120_000, 300_000, 600_000, 1_200_000, 1_800_000, 3_600_000, 3_600_000],
+  deliverMaxBytes: 0,
 };
 
 export interface Deps {
@@ -89,6 +97,44 @@ export type AddChunkResult =
 
 /** Errors that mean "try again later", not "this audio is bad": allowance used up, busy, rate limited. */
 const USAGE_LIMIT_RE = /\b(4006|3040|3036|429)\b|quota|allocation|neurons|capacity|rate.?limit|too many requests|overloaded/i;
+
+const CUT_NOTE = '\n\n[Cut here to fit. The full transcript is at transcript_url.]';
+
+/** Size of the webhook body as it goes over the wire. */
+export function payloadBytes(p: DeliveryPayload): number {
+  return new TextEncoder().encode(JSON.stringify(p)).length;
+}
+
+/**
+ * Make a delivery fit in `maxBytes` by keeping only the opening of the transcript.
+ * Everything else (summary, links, counts) is kept whole, and the links come before
+ * the transcript in the body, so even a receiver that cuts the message keeps them.
+ */
+export function fitPayload(p: DeliveryPayload, maxBytes: number): DeliveryPayload {
+  if (maxBytes <= 0 || payloadBytes(p) <= maxBytes) return p;
+  const full = p.transcript;
+  const cutTo = (chars: number): DeliveryPayload => ({
+    ...p,
+    text: `${p.text} This message carries only the opening: fetch the full transcript from transcript_url.`,
+    transcript_truncated: true,
+    transcript: `${full.slice(0, chars).trimEnd()}${CUT_NOTE}`,
+  });
+  // Largest opening that fits. Sizes are measured on the real body, so quotes,
+  // line breaks and non-Latin scripts (two or three bytes a character) are counted right.
+  let lo = 0;
+  let hi = full.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (payloadBytes(cutTo(mid)) <= maxBytes) lo = mid;
+    else hi = mid - 1;
+  }
+  let cut = lo;
+  const space = full.lastIndexOf(' ', cut);
+  if (space > 0 && cut - space < 80) cut = space; // end on a whole word
+  const last = full.charCodeAt(cut - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut -= 1; // never split a character in two
+  return cutTo(cut);
+}
 
 /** How much of a transcript is sent inline when the receiver rejects the full body as too large. */
 export const COMPACT_TRANSCRIPT_CHARS = 20_000;
@@ -430,7 +476,8 @@ export class SessionCore {
 
     const obj = await this.d.bucket.get(`transcripts/${meta.id}.txt`);
     const transcript = obj ? new TextDecoder().decode(await obj.arrayBuffer()) : '';
-    const payload = await this.payload(meta, transcript);
+    const whole = await this.payload(meta, transcript);
+    const payload = fitPayload(whole, this.d.cfg.deliverMaxBytes);
 
     const send = async (p: DeliveryPayload): Promise<DeliverResult> => {
       try {
@@ -444,7 +491,7 @@ export class SessionCore {
       // The receiver says the body is too large (a long meeting). Send the opening
       // and the link instead; the full text stays one fetch away.
       res = await send({
-        ...payload,
+        ...whole,
         transcript_truncated: true,
         transcript:
           `${transcript.slice(0, COMPACT_TRANSCRIPT_CHARS)}\n\n` +
@@ -503,9 +550,10 @@ export class SessionCore {
       ...(meta.languages ? { languages: meta.languages } : {}),
       incomplete,
       transcript_truncated: false,
-      transcript,
+      // Links before the transcript: a receiver that cuts a long message short still gets them.
       transcript_url: links.transcriptUrl,
       audio_url: links.audioUrl,
+      transcript,
     };
   }
 }
