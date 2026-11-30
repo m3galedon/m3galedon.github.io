@@ -549,3 +549,89 @@ describe('transcript layout', () => {
     expect(tr.text).toContain('(UTC)');
   });
 });
+
+describe('mixed languages', () => {
+  const langs = { languages: ['en', 'ar', 'hi', 'ur', 'gu', 'ml', 'ta', 'tl', 'bn', 'fa'] };
+
+  it('tags switches, reports shares and pins doubtful parts to the main language', async () => {
+    const calls: { bytes: number; language?: string }[] = [];
+    // Part lengths (seconds) pick what the stand-in model "hears".
+    const heard: Record<number, { text: string; language: string; probability: number }> = {
+      30: { text: 'Good morning, let us start.', language: 'en', probability: 0.98 },
+      20: { text: 'السلام عليكم، نبدأ بالموقع.', language: 'ar', probability: 0.95 },
+      10: { text: 'કેમ છો, બધું બરાબર છે.', language: 'hi', probability: 0.8 }, // Gujarati text labelled Hindi
+      9: { text: 'mumble', language: 'cy', probability: 0.6 }, // outside the list
+    };
+    // One part at a time, so the main language is known when the doubtful part arrives.
+    const g = harness({
+      cfg: { ...langs, batch: 1, concurrency: 1 },
+      stt: async (pcm, opts) => {
+        calls.push({ bytes: pcm.length, language: opts.language });
+        if (opts.language) return { text: 'So, next item.', language: opts.language };
+        return heard[pcm.length / 32_000]!;
+      },
+    });
+    await start(g);
+    await g.core.addChunk(T0, tone(30_000, 6000));
+    await g.core.addChunk(T0 + 30_000, tone(20_000, 6000));
+    await g.core.addChunk(T0 + 50_000, tone(10_000, 6000));
+    await g.core.addChunk(T0 + 60_000, tone(9_000, 6000));
+    await g.core.finish('stopped');
+    calls.length = 0;
+    await g.drain();
+
+    // Only the part outside the list was sent twice, the second time pinned to English.
+    expect(calls.filter((c) => c.language)).toEqual([{ bytes: 9 * 32_000, language: 'en' }]);
+
+    const p = g.delivered[0]!;
+    expect(p.language).toBe('en');
+    expect(p.languages).toEqual([
+      { code: 'en', name: 'English', share: 57 },
+      { code: 'ar', name: 'Arabic', share: 29 },
+      { code: 'gu', name: 'Gujarati', share: 14 },
+    ]);
+    expect(p.transcript).toContain('Languages: en 57%, ar 29%, gu 14%');
+    expect(p.transcript).toContain('[00:00:30] (ar) السلام عليكم');
+    expect(p.transcript).toContain('[00:00:50] (gu) કેમ છો');
+    expect(p.transcript).toContain('[00:01:00] So, next item.');
+    expect(p.transcript).not.toContain('mumble');
+    expect(p.text).toContain('Languages: English 57%, Arabic 29%, Gujarati 14%');
+    expect(p.text).not.toContain('السلام');
+  });
+
+  it('keeps the first result when the pinned pass fails', async () => {
+    const h = harness({
+      cfg: langs,
+      stt: async (_pcm, opts) => {
+        if (opts.language) throw new Error('model error');
+        return { text: 'Kumusta, salamat po.', language: 'xx', probability: 0.9 };
+      },
+    });
+    await start(h);
+    await h.core.addChunk(T0, tone(10_000, 6000));
+    await h.core.finish('stopped');
+    await h.drain();
+    const p = h.delivered[0]!;
+    expect(p.transcript).toContain('Kumusta, salamat po.');
+    expect(p.language).toBe('xx');
+    expect(p.text).toContain('Language: xx, not translated');
+  });
+
+  it('never re-runs parts when a language is forced', async () => {
+    let calls = 0;
+    const h = harness({
+      cfg: { ...langs, language: 'en' },
+      stt: async () => {
+        calls++;
+        return { text: 'Hello.', language: 'cy', probability: 0.1 };
+      },
+    });
+    await start(h);
+    await h.core.addChunk(T0, tone(10_000, 6000));
+    await h.core.finish('stopped');
+    await h.drain();
+    expect(calls).toBe(1);
+    expect(h.delivered[0]!.language).toBe('en');
+    expect(h.delivered[0]!.languages).toEqual([{ code: 'en', name: 'English', share: 100 }]);
+  });
+});

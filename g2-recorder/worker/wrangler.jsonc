@@ -24,6 +24,12 @@
     "STT_MODEL": "@cf/openai/whisper-large-v3-turbo",
     // Leave empty to auto-detect the language per chunk. Set "en" to force English.
     "STT_LANGUAGE": "",
+    // Languages you expect, as Whisper codes. A part detected as anything else is transcribed
+    // again in the recording's main language. Empty allows any language.
+    "STT_LANGUAGES": "en,ar,hi,ur,gu,ml,ta,tl,bn,fa",
+    // A part whose language guess is less sure than this (percent) is transcribed again
+    // in the recording's main language. 0 turns this off.
+    "STT_MIN_LANGUAGE_CONFIDENCE": "50",
     // Names and jargon the model should spell correctly, as one short sentence.
     "STT_PROMPT": "",
     // Chunks quieter than this (0 to 32768) are treated as silence and skipped.
