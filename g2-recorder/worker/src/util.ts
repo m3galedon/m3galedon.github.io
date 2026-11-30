@@ -56,3 +56,32 @@ export function clampInt(raw: string | undefined, fallback: number, min: number,
 export function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
+
+/**
+ * Whisper reads at most about 224 tokens of prompt and silently drops the rest,
+ * so the combined prompt is capped well inside that.
+ */
+export const MAX_PROMPT_CHARS = 800;
+
+/**
+ * The speech model's spelling hint: the public STT_PROMPT (jargon) plus the
+ * private STT_NAMES list, which is a Worker secret fed from a GitHub secret and
+ * never appears in this repository. Names may be separated by commas, semicolons
+ * or new lines. Names that would push the prompt past the cap are left out
+ * whole, never cut in half.
+ */
+export function buildSttPrompt(prompt: string | undefined, names: string | undefined): string | undefined {
+  const base = (prompt ?? '').trim().replace(/\s+/g, ' ');
+  const list = [...new Set((names ?? '').split(/[,;\n\r]+/).map((n) => n.trim().replace(/\s+/g, ' ')).filter(Boolean))];
+  let out = base;
+  if (list.length) {
+    let line = '';
+    for (const name of list) {
+      const next = line ? `${line}, ${name}` : `Names: ${name}`;
+      if ((out ? out.length + 1 : 0) + next.length + 1 > MAX_PROMPT_CHARS) break;
+      line = next;
+    }
+    if (line) out = out ? `${out} ${line}.` : `${line}.`;
+  }
+  return out ? out.slice(0, MAX_PROMPT_CHARS) : undefined;
+}

@@ -13,7 +13,7 @@ import { deliverWebhook } from './deliver';
 import { DEFAULT_LANGUAGES, parseLanguageList } from './lang';
 import { makeStt, type SttEnv } from './stt';
 import type { CreateInput, Meta } from './types';
-import { SESSION_ID_RE, VERSION, chunkKey, clampInt, errorMessage, json, readKey, safeEqual } from './util';
+import { SESSION_ID_RE, VERSION, buildSttPrompt, chunkKey, clampInt, errorMessage, json, readKey, safeEqual } from './util';
 
 const MAX_CHUNK_BYTES = 4 * 1024 * 1024; // ~2 minutes of audio; the app sends ~30 s
 
@@ -29,9 +29,12 @@ export interface Env extends SttEnv {
   STT_LANGUAGES?: string;
   STT_MIN_LANGUAGE_CONFIDENCE?: string;
   STT_PROMPT?: string;
+  /** Secret: private list of names for spelling, never in the repository. */
+  STT_NAMES?: string;
 }
 
 function configFromEnv(env: Env): Config {
+  const prompt = buildSttPrompt(env.STT_PROMPT, env.STT_NAMES);
   return {
     ...DEFAULT_CONFIG,
     idleFinalizeMs: clampInt(env.IDLE_FINALIZE_MINUTES, 20, 1, 240) * 60_000,
@@ -39,7 +42,7 @@ function configFromEnv(env: Env): Config {
     ...(env.STT_LANGUAGE ? { language: env.STT_LANGUAGE } : {}),
     languages: env.STT_LANGUAGES === undefined ? DEFAULT_LANGUAGES : parseLanguageList(env.STT_LANGUAGES),
     minLanguageProbability: clampInt(env.STT_MIN_LANGUAGE_CONFIDENCE, 50, 0, 100) / 100,
-    ...(env.STT_PROMPT ? { prompt: env.STT_PROMPT } : {}),
+    ...(prompt ? { prompt } : {}),
   };
 }
 

@@ -118,8 +118,10 @@ Worker variables, in `worker/wrangler.jsonc`:
 | `STT_LANGUAGE` | empty | Empty detects the language per part; `en` forces English |
 | `STT_LANGUAGES` | `en,ar,hi,ur,gu,ml,ta,tl,bn,fa` | Languages you expect. A part detected as anything else is transcribed again in the recording's main language. Empty allows any |
 | `STT_MIN_LANGUAGE_CONFIDENCE` | 50 | A part whose language guess is less sure than this (percent) is transcribed again in the main language. 0 turns it off |
-| `STT_PROMPT` | empty | Names and jargon to spell correctly, as one short sentence |
+| `STT_PROMPT` | empty | Public jargon to spell correctly, as one short sentence. Not for people's names: this file is public |
 | `SILENCE_RMS` | 120 | Loudness below which a part counts as silence |
+
+**Names to spell correctly are a secret, never code.** Add the repository secret `G2R_STT_NAMES` with one name per line (commas also work). The next deploy copies it into the Worker secret `STT_NAMES`, and the Worker adds it to the speech model's prompt as `Names: A, B, C.` after `STT_PROMPT`. The list is never written to the repository, the logs, the `/health` answer or the webhook. Whisper reads only about 800 characters of prompt, so names past that are left out; put the most important first. To change the list, edit the secret and run the workflow. To remove it, delete the secret and run `npx wrangler secret delete STT_NAMES` from `worker/` (an empty secret leaves the Worker's copy unchanged).
 
 ### Mixed-language recordings
 
@@ -148,6 +150,7 @@ To use a different speech model (for example a larger Whisper or a hosted transc
 
 ## Privacy
 
+- The names list lives only in the `G2R_STT_NAMES` repository secret and the Worker secret `STT_NAMES`. Secrets are encrypted, hidden from logs, and not given to workflows run from forks.
 - The app token is entered on the phone and stored by the Even app. It is never in this repository or in the package.
 - The Worker address is injected at build time from the workflow, so it is not in the source either. It is inside the built `.ehpk`, and workflow artifacts of a public repository can be downloaded by any signed-in GitHub user. The address alone gives no access: every route except `/health` needs the token.
 - Recordings contain other people's voices. Tell them you are recording where that is required.
@@ -155,7 +158,7 @@ To use a different speech model (for example a larger Whisper or a hosted transc
 ## What has and has not been tested
 
 Tested here:
-- Worker logic: 36 unit tests (lifecycle, mixed languages, retries, waiting out a usage limit, silence, idle timeout, a 3-hour recording, the too-large fallback, deleted audio, transcript layout).
+- Worker logic: 41 unit tests (lifecycle, mixed languages, retries, waiting out a usage limit, silence, idle timeout, a 3-hour recording, the too-large fallback, deleted audio, transcript layout).
 - App logic: 37 unit tests (segmenting, offline queue, rollover, resume, discard, gestures, display text).
 - End to end on one machine: the real app code against the Worker in the local Workers runtime with real R2 and Durable Object storage, including the webhook signature, the connection and upload checks, the signed links, the WAV download and the idle timeout.
 - The app in the official Even Hub simulator (dev server build): start, dim, stop question, stop and result screens, the silent-microphone warning, and audio events reaching the server. The `.ehpk` packs cleanly with the official CLI.
