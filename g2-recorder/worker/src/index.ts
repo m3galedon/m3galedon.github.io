@@ -34,7 +34,8 @@ function configFromEnv(env: Env): Config {
     idleFinalizeMs: clampInt(env.IDLE_FINALIZE_MINUTES, 20, 1, 240) * 60_000,
     silenceRms: clampInt(env.SILENCE_RMS, DEFAULT_CONFIG.silenceRms, 0, 20_000),
     ...(env.STT_LANGUAGE ? { language: env.STT_LANGUAGE } : {}),
-    ...(env.STT_PROMPT ? { prompt: env.STT_PROMPT } : {}),
+    // Whisper only reads a short hint (about 224 tokens), so anything longer is wasted.
+    ...(env.STT_PROMPT?.trim() ? { prompt: env.STT_PROMPT.trim().slice(0, 900) } : {}),
   };
 }
 

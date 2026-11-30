@@ -114,8 +114,9 @@ Worker variables, in `worker/wrangler.jsonc`:
 | `STT_PROVIDER` | `workers-ai` | Or `openai-compatible` for any service with the OpenAI transcription API |
 | `STT_MODEL` | `@cf/openai/whisper-large-v3-turbo` | Model name for the chosen provider |
 | `STT_LANGUAGE` | empty | Empty detects the language per part; `en` forces English |
-| `STT_PROMPT` | empty | Names and jargon to spell correctly, as one short sentence |
 | `SILENCE_RMS` | 120 | Loudness below which a part counts as silence |
+
+**Names the model should get right.** Add the repository secret `G2R_STT_PROMPT` with one short sentence that uses the names and terms as they should be spelled, for example "Meeting with Priya Raman and Okonkwo about the Harbourside fit-out." Keep it under about 100 words; the model ignores the rest. It is a secret rather than a setting in this file because the repository is public. Re-run the workflow after changing it.
 
 To use a different speech model (for example a larger Whisper or a hosted transcription API), set `STT_PROVIDER=openai-compatible`, `STT_API_BASE`, `STT_MODEL`, and the secret `STT_API_KEY`. No code change.
 
