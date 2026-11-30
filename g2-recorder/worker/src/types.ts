@@ -1,3 +1,5 @@
+import type { LanguageShare } from './lang';
+
 export type Status =
   | 'recording' // chunks are still arriving
   | 'processing' // closed, transcription running
@@ -28,6 +30,8 @@ export interface Meta {
   failedChunks: number;
   words: number;
   language?: string;
+  /** Share of transcribed audio per language, largest first. */
+  languages?: LanguageShare[];
   /** Set while transcription is paused until a usage limit resets. */
   waitingUntil?: number;
   waitingFor?: string;
@@ -83,7 +87,10 @@ export interface DeliveryPayload {
   duration_seconds: number;
   audio_seconds: number;
   word_count: number;
+  /** Main language (Whisper code). */
   language?: string;
+  /** Every language heard, with its share of the transcribed audio in percent. */
+  languages?: LanguageShare[];
   incomplete: boolean;
   /** True when the transcript was cut to fit the receiver; the full text is at transcript_url. */
   transcript_truncated: boolean;
