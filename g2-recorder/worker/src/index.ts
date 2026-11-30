@@ -10,6 +10,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { wavHeader } from './audio';
 import { DEFAULT_CONFIG, SessionCore, type AddChunkResult, type Config } from './core';
 import { deliverWebhook } from './deliver';
+import { DEFAULT_LANGUAGES, parseLanguageList } from './lang';
 import { makeStt, type SttEnv } from './stt';
 import type { CreateInput, Meta } from './types';
 import { SESSION_ID_RE, VERSION, buildSttPrompt, chunkKey, clampInt, errorMessage, json, readKey, safeEqual } from './util';
@@ -38,6 +39,8 @@ export interface Env extends SttEnv {
   IDLE_FINALIZE_MINUTES?: string;
   SILENCE_RMS?: string;
   STT_LANGUAGE?: string;
+  STT_LANGUAGES?: string;
+  STT_MIN_LANGUAGE_CONFIDENCE?: string;
   STT_PROMPT?: string;
   /** Secret: private list of names for spelling, never in the repository. */
   STT_NAMES?: string;
@@ -50,6 +53,8 @@ function configFromEnv(env: Env): Config {
     idleFinalizeMs: clampInt(env.IDLE_FINALIZE_MINUTES, 20, 1, 240) * 60_000,
     silenceRms: clampInt(env.SILENCE_RMS, DEFAULT_CONFIG.silenceRms, 0, 20_000),
     ...(env.STT_LANGUAGE ? { language: env.STT_LANGUAGE } : {}),
+    languages: env.STT_LANGUAGES === undefined ? DEFAULT_LANGUAGES : parseLanguageList(env.STT_LANGUAGES),
+    minLanguageProbability: clampInt(env.STT_MIN_LANGUAGE_CONFIDENCE, 50, 0, 100) / 100,
     ...(prompt ? { prompt } : {}),
   };
 }

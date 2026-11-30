@@ -1,8 +1,11 @@
 import { toBase64, wavFromPcm } from './audio';
+import { normalizeLang } from './lang';
 
 export interface SttResult {
   text: string;
   language?: string;
+  /** Confidence of the language guess, 0 to 1, when the provider reports it. */
+  probability?: number;
 }
 
 export interface SttOptions {
@@ -38,9 +41,14 @@ function workersAi(ai: AiBinding, model: string): Stt {
     if (opts.prompt) input.initial_prompt = opts.prompt;
     const out = (await ai.run(model, input)) as {
       text?: string;
-      transcription_info?: { language?: string };
+      transcription_info?: { language?: string; language_probability?: number };
     };
-    return { text: (out?.text ?? '').trim(), language: out?.transcription_info?.language };
+    const info = out?.transcription_info;
+    return {
+      text: (out?.text ?? '').trim(),
+      language: normalizeLang(info?.language),
+      ...(typeof info?.language_probability === 'number' ? { probability: info.language_probability } : {}),
+    };
   };
 }
 
@@ -69,7 +77,7 @@ function openAiCompatible(base: string, key: string | undefined, model: string):
       throw new Error(`stt http ${res.status} ${detail}`.trim());
     }
     const out = (await res.json()) as { text?: string; language?: string };
-    return { text: (out.text ?? '').trim(), language: out.language };
+    return { text: (out.text ?? '').trim(), language: normalizeLang(out.language) };
   };
 }
 

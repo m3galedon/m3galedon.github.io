@@ -1,3 +1,4 @@
+import { languageShares, type LanguageShare } from './lang';
 import type { ChunkRec, Meta } from './types';
 
 const PARAGRAPH_MS = 120_000; // new timestamped paragraph at least every 2 minutes
@@ -17,6 +18,8 @@ export interface Transcript {
   paragraphs: Paragraph[];
   words: number;
   language?: string;
+  /** Every language heard, with its share of the transcribed audio. */
+  languages: LanguageShare[];
   failedChunks: number;
 }
 
@@ -64,7 +67,11 @@ function countWords(s: string): number {
 export function buildTranscript(meta: Meta, chunks: ChunkRec[]): Transcript {
   const sorted = [...chunks].sort((a, b) => a.s - b.s);
   const paragraphs: Paragraph[] = [];
-  const langCount = new Map<string, number>();
+  // Language of each paragraph, kept apart so Paragraph stays { offsetMs, text }.
+  const paraLang = new Map<Paragraph, string | undefined>();
+  const languages = languageShares(sorted.filter((c) => c.st === 'd' && c.t));
+  const language = languages[0]?.code;
+  const multilingual = languages.length > 1;
   let failedChunks = 0;
 
   const base = sorted.length ? sorted[0]!.s : meta.startedAt;
@@ -87,19 +94,23 @@ export function buildTranscript(meta: Meta, chunks: ChunkRec[]): Transcript {
       continue;
     }
     if (c.st !== 'd' || !c.t) continue;
-    if (c.l) langCount.set(c.l, (langCount.get(c.l) ?? 0) + 1);
-
-    if (!current || gap >= BREAK_GAP_MS || offset - current.offsetMs >= PARAGRAPH_MS) {
+    const switched = multilingual && current !== null && paraLang.get(current) !== c.l;
+    if (!current || switched || gap >= BREAK_GAP_MS || offset - current.offsetMs >= PARAGRAPH_MS) {
       current = { offsetMs: offset, text: c.t };
       paragraphs.push(current);
+      paraLang.set(current, c.l);
     } else {
       current.text += ` ${c.t}`;
     }
   }
 
-  const body = paragraphs.map((p) => `[${clock(p.offsetMs)}] ${p.text}`).join('\n\n');
+  // In a mixed recording, paragraphs not in the main language carry their language code.
+  const tag = (p: Paragraph) => {
+    const l = paraLang.get(p);
+    return multilingual && l && l !== language ? `(${l}) ` : '';
+  };
+  const body = paragraphs.map((p) => `[${clock(p.offsetMs)}] ${tag(p)}${p.text}`).join('\n\n');
   const words = paragraphs.reduce((n, p) => (p.text.startsWith('(') ? n : n + countWords(p.text)), 0);
-  const language = [...langCount.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
 
   const spanMs = sorted.length ? prevEnd - base : 0;
   const audioMs = sorted.reduce((n, c) => n + c.d, 0);
@@ -107,10 +118,11 @@ export function buildTranscript(meta: Meta, chunks: ChunkRec[]): Transcript {
     `G2 recording: ${meta.title}`,
     `Started: ${localTime(base, meta.tz)}`,
     `Length: ${human(spanMs)} (audio captured: ${human(audioMs)})`,
-    `Words: ${words}${language ? ` | Language: ${language}` : ''}`,
+    `Words: ${words}${language && !multilingual ? ` | Language: ${language}` : ''}`,
   ];
+  if (multilingual) header.push(`Languages: ${languages.map((l) => `${l.code} ${l.share}%`).join(', ')}`);
   if (meta.continues) header.push(`Continues session: ${meta.continues}`);
   if (failedChunks) header.push(`Note: ${failedChunks} segment(s) could not be transcribed; the audio is kept.`);
 
-  return { text: `${header.join('\n')}\n\n${body}\n`, body, paragraphs, words, language, failedChunks };
+  return { text: `${header.join('\n')}\n\n${body}\n`, body, paragraphs, words, language, languages, failedChunks };
 }
