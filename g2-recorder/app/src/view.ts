@@ -98,3 +98,13 @@ export function hudText(s: RecorderState, ui: UiFlags): string {
       return [s.result ? resultLine(s.result) : 'Done.', '', 'Tap: new recording', 'Double tap: exit'].join('\n');
   }
 }
+
+/** Plain-language reading of how the webhook answered the test message. */
+export function deliveryVerdict(r: { ok: boolean; status?: number; detail?: string; error?: string }): string {
+  if (r.error === 'no_webhook') return 'No webhook is set on the server yet, so transcripts are kept but not sent.';
+  if (r.ok) return `Delivered: the webhook answered ${r.status}.`;
+  if (!r.status) return `The webhook could not be reached${r.detail ? ` (${r.detail})` : ''}.`;
+  if (r.status === 401 || r.status === 403) return `The webhook refused the token (${r.status}).`;
+  if (r.status === 404) return 'The webhook address was not found (404).';
+  return `The webhook answered ${r.status}${r.detail ? `: ${r.detail}` : ''}.`;
+}

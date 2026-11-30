@@ -16,7 +16,7 @@ import {
 import { Api, type RecorderApi, type SessionInfo } from './api';
 import { Controller } from './controller';
 import { Recorder, type ActivePointer, type RecorderState } from './recorder';
-import { clock, hudText, human, resultLine, warnings } from './view';
+import { clock, deliveryVerdict, hudText, human, resultLine, warnings } from './view';
 import './style.css';
 
 interface Settings {
@@ -377,6 +377,24 @@ async function saveSettings(): Promise<void> {
   }
 }
 
+async function testDelivery(): Promise<void> {
+  const note = $('delivery-note');
+  const button = $<HTMLButtonElement>('test-delivery');
+  if (!configured()) {
+    note.textContent = 'Save the server address and token first.';
+    return;
+  }
+  button.disabled = true;
+  note.textContent = 'Sending a test…';
+  try {
+    note.textContent = deliveryVerdict(await api.testDelivery());
+  } catch (e) {
+    note.textContent = e instanceof Error ? e.message : 'Could not reach the server.';
+  } finally {
+    button.disabled = false;
+  }
+}
+
 async function boot(): Promise<void> {
   bridge = await Promise.race([waitForEvenAppBridge(), new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000))]).catch(() => null);
   $('env').textContent = bridge ? '' : 'Not running inside the Even app: recording is unavailable here, but settings and past recordings work.';
@@ -395,6 +413,7 @@ async function boot(): Promise<void> {
   };
   $('save').onclick = () => void saveSettings();
   $('refresh').onclick = () => void refreshList();
+  $('test-delivery').onclick = () => void testDelivery();
 
   if (bridge) {
     // The host reports the launch source once, shortly after load; it can arrive before or after set-up below.

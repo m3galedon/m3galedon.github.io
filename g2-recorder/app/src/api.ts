@@ -114,6 +114,13 @@ export class Api implements RecorderApi {
     return ((await res.json()) as { sessions: SessionInfo[] }).sessions;
   }
 
+  /** Ask the server to send a harmless test message to the webhook, and report how it answered. */
+  async testDelivery(): Promise<{ ok: boolean; status?: number; detail?: string; error?: string }> {
+    const res = await this.call('POST', '/v1/delivery-test', '{}', 'application/json', 45_000);
+    if (!res.ok) await this.fail(res);
+    return (await res.json()) as { ok: boolean; status?: number; detail?: string; error?: string };
+  }
+
   async retry(sessionId: string, stage: 'transcribe' | 'deliver'): Promise<void> {
     const res = await this.call('POST', `/v1/sessions/${sessionId}/retry`, JSON.stringify({ stage }), 'application/json');
     if (!res.ok) await this.fail(res);

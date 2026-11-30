@@ -78,6 +78,10 @@ export interface DeliveryPayload {
   word_count: number;
   language?: string;
   incomplete: boolean;
+  /** True when the transcript was cut to fit the receiver; the full text is at transcript_url. */
+  transcript_truncated: boolean;
+  /** Present and true only for the connection test sent from the app's settings. */
+  test?: boolean;
   transcript: string;
   transcript_url: string;
   audio_url: string;

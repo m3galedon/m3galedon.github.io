@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { AUTO_DIM_MS, CONFIRM_MS, Controller } from '../src/controller';
-import { hudText, resultLine, warnings } from '../src/view';
+import { deliveryVerdict, hudText, resultLine, warnings } from '../src/view';
 import { rig, settle } from './helpers';
 
 function withController(settings = { dim: true, configured: true }) {
@@ -156,6 +156,15 @@ describe('display text', () => {
     const lines = c.screen().split('\n');
     expect(lines.length).toBeLessThanOrEqual(8);
     for (const line of lines) expect(line.length).toBeLessThanOrEqual(44);
+  });
+
+  it('explains how the webhook answered a connection test', () => {
+    expect(deliveryVerdict({ ok: true, status: 200 })).toBe('Delivered: the webhook answered 200.');
+    expect(deliveryVerdict({ ok: false, error: 'no_webhook' })).toContain('No webhook is set');
+    expect(deliveryVerdict({ ok: false, status: 401 })).toBe('The webhook refused the token (401).');
+    expect(deliveryVerdict({ ok: false, status: 404 })).toContain('not found');
+    expect(deliveryVerdict({ ok: false, status: 0, detail: 'timed out' })).toBe('The webhook could not be reached (timed out).');
+    expect(deliveryVerdict({ ok: false, status: 500, detail: 'boom' })).toBe('The webhook answered 500: boom.');
   });
 
   it('words every result plainly', () => {

@@ -217,6 +217,35 @@ async function route(req: Request, env: Env, url: URL): Promise<Response> {
     return json({ error: 'method_not_allowed' }, 405);
   }
 
+  if (path === '/v1/delivery-test') {
+    // Lets the owner check the webhook address and token from the app, without recording anything.
+    if (!app) return json({ error: 'unauthorized' }, 401);
+    if (method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
+    if (!env.DELIVERY_WEBHOOK_URL) return json({ ok: false, error: 'no_webhook' });
+    const now = new Date().toISOString();
+    const result = await deliverWebhook(env.DELIVERY_WEBHOOK_URL, env.DELIVERY_WEBHOOK_TOKEN, {
+      type: 'recording.transcript',
+      version: 1,
+      source: 'g2-recorder',
+      test: true,
+      text: 'Connection test from the G2 Session Recorder. No recording was made and nothing needs doing.',
+      session_id: 'delivery-test',
+      title: 'Connection test',
+      started_at: now,
+      ended_at: now,
+      timezone: 'UTC',
+      duration_seconds: 0,
+      audio_seconds: 0,
+      word_count: 0,
+      incomplete: false,
+      transcript_truncated: false,
+      transcript: '',
+      transcript_url: '',
+      audio_url: '',
+    }).catch((e: unknown) => ({ ok: false, status: 0, detail: errorMessage(e) }));
+    return json(result);
+  }
+
   const m = /^\/v1\/sessions\/([^/]+)(?:\/(.+))?$/.exec(path);
   if (!m) return json({ error: 'not_found' }, 404);
   const id = m[1]!;

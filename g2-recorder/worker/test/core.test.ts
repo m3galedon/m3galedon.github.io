@@ -316,6 +316,44 @@ describe('session lifecycle', () => {
     expect((await dead.core.meta())!.status).toBe('transcribed');
   });
 
+  it('falls back to the opening plus a link when the webhook says the body is too large', async () => {
+    const seen: DeliveryPayload[] = [];
+    const h = harness({
+      stt: async () => ({ text: 'word '.repeat(2000).trim(), language: 'en' }), // ~10,000 characters per part
+      deliver: async (p) => {
+        seen.push(p);
+        return p.transcript.length > 25_000 ? { ok: false, status: 413, detail: 'too large' } : { ok: true, status: 200 };
+      },
+    });
+    await start(h);
+    for (let i = 0; i < 4; i++) await h.core.addChunk(T0 + i * 30_000, tone(1000, 6000));
+    await h.core.finish('stopped');
+    await h.drain();
+
+    expect(seen).toHaveLength(2);
+    expect(seen[0]!.transcript_truncated).toBe(false);
+    expect(seen[1]!.transcript_truncated).toBe(true);
+    expect(seen[1]!.transcript.length).toBeLessThan(21_000);
+    expect(seen[1]!.transcript).toContain('The full transcript is at transcript_url');
+    expect(seen[1]!.word_count).toBe(8000); // counts still describe the whole recording
+    // The stored transcript is untouched, and one refusal for size is not counted as a failed attempt.
+    expect(h.text(`transcripts/${ID}.txt`).length).toBeGreaterThan(40_000);
+    const meta = (await h.core.meta())!;
+    expect(meta.status).toBe('delivered');
+    expect(meta.deliverAttempts).toBe(0);
+  });
+
+  it('does not loop when a short transcript is refused for size', async () => {
+    let calls = 0;
+    const h = harness({ deliver: async () => (calls++, { ok: false, status: 413 }), cfg: { deliverBackoffMs: [1000] } });
+    await start(h);
+    await h.core.addChunk(T0, tone(1000, 6000));
+    await h.core.finish('stopped');
+    await h.drain();
+    expect(calls).toBe(2); // first try and one retry later; never the compact resend
+    expect((await h.core.meta())!.status).toBe('undelivered');
+  });
+
   it('treats a thrown delivery error like a failed attempt', async () => {
     let n = 0;
     const h = harness({

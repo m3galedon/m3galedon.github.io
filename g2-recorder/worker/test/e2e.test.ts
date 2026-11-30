@@ -237,6 +237,23 @@ describe('a full recording, app to webhook', () => {
   });
 });
 
+describe('the connection test', () => {
+  it('sends a marked test message to the webhook and reports the answer', async () => {
+    const before = hooks.length;
+    const result = await new Api(BASE, APP_TOKEN).testDelivery();
+    expect(result).toMatchObject({ ok: true, status: 200 });
+    const hook = hooks[hooks.length - 1]!;
+    expect(hooks.length).toBe(before + 1);
+    expect(hook.body).toMatchObject({ type: 'recording.transcript', test: true, session_id: 'delivery-test', transcript: '' });
+    expect(hook.auth).toBe(`Bearer ${HOOK_TOKEN}`);
+    expect(hook.signature).toBe(`sha256=${createHmac('sha256', HOOK_TOKEN).update(hook.raw).digest('hex')}`);
+  });
+
+  it('needs the app token', async () => {
+    expect((await fetch(`${BASE}/v1/delivery-test`, { method: 'POST' })).status).toBe(401);
+  });
+});
+
 describe('a recording nobody stopped', () => {
   it('is closed by the idle timeout, transcribed and delivered anyway', async () => {
     const api = new Api(BASE, APP_TOKEN);

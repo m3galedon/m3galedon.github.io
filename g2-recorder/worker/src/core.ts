@@ -69,6 +69,9 @@ export type AddChunkResult =
   | { ok: true; chunks: number; audioMs: number }
   | { ok: false; reason: 'not_found' | 'closed' | 'too_many' };
 
+/** How much of a transcript is sent inline when the receiver rejects the full body as too large. */
+export const COMPACT_TRANSCRIPT_CHARS = 20_000;
+
 /** Phrases Whisper tends to invent for near-silent audio. Only dropped when the chunk is quiet. */
 const QUIET_HALLUCINATIONS = new Set([
   'you',
@@ -347,11 +350,24 @@ export class SessionCore {
     const transcript = obj ? new TextDecoder().decode(await obj.arrayBuffer()) : '';
     const payload = await this.payload(meta, transcript);
 
-    let res: DeliverResult;
-    try {
-      res = await this.d.deliver(payload);
-    } catch (e) {
-      res = { ok: false, status: 0, detail: errorMessage(e) };
+    const send = async (p: DeliveryPayload): Promise<DeliverResult> => {
+      try {
+        return await this.d.deliver!(p);
+      } catch (e) {
+        return { ok: false, status: 0, detail: errorMessage(e) };
+      }
+    };
+    let res = await send(payload);
+    if (res.status === 413 && transcript.length > COMPACT_TRANSCRIPT_CHARS) {
+      // The receiver says the body is too large (a long meeting). Send the opening
+      // and the link instead; the full text stays one fetch away.
+      res = await send({
+        ...payload,
+        transcript_truncated: true,
+        transcript:
+          `${transcript.slice(0, COMPACT_TRANSCRIPT_CHARS)}\n\n` +
+          `[Cut here to fit. The full transcript is at transcript_url.]`,
+      });
     }
 
     const now = this.d.now();
@@ -397,6 +413,7 @@ export class SessionCore {
       word_count: meta.words,
       ...(meta.language ? { language: meta.language } : {}),
       incomplete,
+      transcript_truncated: false,
       transcript,
       transcript_url: links.transcriptUrl,
       audio_url: links.audioUrl,

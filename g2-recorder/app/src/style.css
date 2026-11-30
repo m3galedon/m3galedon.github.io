@@ -69,4 +69,5 @@ details summary { cursor: pointer; font-weight: 500; min-height: 28px; }
 details[open] summary { margin-bottom: 12px; }
 details label { display: grid; gap: 4px; margin-bottom: 12px; font-size: 13px; color: var(--dim); letter-spacing: 0; }
 details label.check { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 16px; min-height: 44px; margin-bottom: 4px; }
+#test-delivery { width: 100%; margin-top: 12px; }
 details label.check input { width: 20px; height: 20px; }
