@@ -7,6 +7,30 @@ const NOTE_GAP_MS = 30_000; // a hole this long is called out explicitly
 export interface Paragraph {
   offsetMs: number;
   text: string;
+  /** Language code the model detected for this stretch, when known. */
+  lang?: string;
+}
+
+/** Languages worth naming in full; anything else is shown by its code. */
+const LANGUAGE_NAMES: Record<string, string> = {
+  en: 'English', ar: 'Arabic', hi: 'Hindi', gu: 'Gujarati', ur: 'Urdu', ml: 'Malayalam', ta: 'Tamil',
+  te: 'Telugu', kn: 'Kannada', mr: 'Marathi', pa: 'Punjabi', bn: 'Bengali', ne: 'Nepali', si: 'Sinhala',
+  sd: 'Sindhi', tl: 'Tagalog', fa: 'Persian', ps: 'Pashto', tr: 'Turkish', id: 'Indonesian', fr: 'French',
+  de: 'German', es: 'Spanish', it: 'Italian', pt: 'Portuguese', ru: 'Russian', zh: 'Chinese', ja: 'Japanese',
+  ko: 'Korean',
+};
+
+/** Some services answer "arabic", others "ar". Store the short code either way. */
+export function languageCode(raw: string | undefined): string | undefined {
+  const v = (raw ?? '').trim().toLowerCase();
+  if (!v) return undefined;
+  if (LANGUAGE_NAMES[v]) return v;
+  const byName = Object.entries(LANGUAGE_NAMES).find(([, name]) => name.toLowerCase() === v);
+  return byName ? byName[0] : v.slice(0, 12);
+}
+
+export function languageName(code: string): string {
+  return LANGUAGE_NAMES[code] ?? code;
 }
 
 export interface Transcript {
@@ -16,7 +40,10 @@ export interface Transcript {
   body: string;
   paragraphs: Paragraph[];
   words: number;
+  /** The language most of the recording is in. */
   language?: string;
+  /** Every language heard, most-spoken first. */
+  languages: string[];
   failedChunks: number;
 }
 
@@ -64,7 +91,7 @@ function countWords(s: string): number {
 export function buildTranscript(meta: Meta, chunks: ChunkRec[]): Transcript {
   const sorted = [...chunks].sort((a, b) => a.s - b.s);
   const paragraphs: Paragraph[] = [];
-  const langCount = new Map<string, number>();
+  const langMs = new Map<string, number>(); // speaking time per language
   let failedChunks = 0;
 
   const base = sorted.length ? sorted[0]!.s : meta.startedAt;
@@ -87,19 +114,27 @@ export function buildTranscript(meta: Meta, chunks: ChunkRec[]): Transcript {
       continue;
     }
     if (c.st !== 'd' || !c.t) continue;
-    if (c.l) langCount.set(c.l, (langCount.get(c.l) ?? 0) + 1);
+    if (c.l) langMs.set(c.l, (langMs.get(c.l) ?? 0) + c.d);
 
-    if (!current || gap >= BREAK_GAP_MS || offset - current.offsetMs >= PARAGRAPH_MS) {
-      current = { offsetMs: offset, text: c.t };
+    // A change of language starts a new paragraph, so each one can be labelled.
+    if (!current || gap >= BREAK_GAP_MS || offset - current.offsetMs >= PARAGRAPH_MS || current.lang !== c.l) {
+      current = { offsetMs: offset, text: c.t, ...(c.l ? { lang: c.l } : {}) };
       paragraphs.push(current);
     } else {
       current.text += ` ${c.t}`;
     }
   }
 
-  const body = paragraphs.map((p) => `[${clock(p.offsetMs)}] ${p.text}`).join('\n\n');
+  const ranked = [...langMs.entries()].sort((a, b) => b[1] - a[1]);
+  const languages = ranked.map(([code]) => code);
+  const language = languages[0];
+  const spokenMs = ranked.reduce((n, [, ms]) => n + ms, 0);
+
+  // Only stretches in a language other than the main one are labelled, to keep the page clean.
+  const body = paragraphs
+    .map((p) => `[${clock(p.offsetMs)}] ${p.lang && p.lang !== language ? `[${languageName(p.lang)}] ` : ''}${p.text}`)
+    .join('\n\n');
   const words = paragraphs.reduce((n, p) => (p.text.startsWith('(') ? n : n + countWords(p.text)), 0);
-  const language = [...langCount.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
 
   const spanMs = sorted.length ? prevEnd - base : 0;
   const audioMs = sorted.reduce((n, c) => n + c.d, 0);
@@ -107,10 +142,14 @@ export function buildTranscript(meta: Meta, chunks: ChunkRec[]): Transcript {
     `G2 recording: ${meta.title}`,
     `Started: ${localTime(base, meta.tz)}`,
     `Length: ${human(spanMs)} (audio captured: ${human(audioMs)})`,
-    `Words: ${words}${language ? ` | Language: ${language}` : ''}`,
+    `Words: ${words}`,
+    ...(ranked.length === 1 ? [`Language: ${languageName(language!)}`] : []),
+    ...(ranked.length > 1
+      ? [`Languages: ${ranked.map(([code, ms]) => `${languageName(code)} ${Math.max(1, Math.round((100 * ms) / spokenMs))}%`).join(', ')}`]
+      : []),
   ];
   if (meta.continues) header.push(`Continues session: ${meta.continues}`);
   if (failedChunks) header.push(`Note: ${failedChunks} segment(s) could not be transcribed; the audio is kept.`);
 
-  return { text: `${header.join('\n')}\n\n${body}\n`, body, paragraphs, words, language, failedChunks };
+  return { text: `${header.join('\n')}\n\n${body}\n`, body, paragraphs, words, language, languages, failedChunks };
 }

@@ -249,6 +249,7 @@ async function route(req: Request, env: Env, url: URL): Promise<Response> {
       duration_seconds: 0,
       audio_seconds: 0,
       word_count: 0,
+      languages: [],
       incomplete: false,
       transcript_truncated: false,
       transcript: '',

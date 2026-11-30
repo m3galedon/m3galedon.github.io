@@ -1,5 +1,5 @@
 // Kept out of index.ts: a Worker's entry module may only export handlers and classes.
-export const VERSION = '0.1.2';
+export const VERSION = '0.1.3';
 
 const enc = new TextEncoder();
 

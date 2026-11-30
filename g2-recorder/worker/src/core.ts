@@ -3,7 +3,7 @@
 
 import { BYTES_PER_MS, peakRms } from './audio';
 import type { Stt } from './stt';
-import { buildTranscript, human } from './transcript';
+import { buildTranscript, human, languageCode } from './transcript';
 import type { ChunkRec, CreateInput, DeliverResult, DeliveryPayload, Meta } from './types';
 import { chunkKey, errorMessage, pad13 } from './util';
 
@@ -302,7 +302,8 @@ export class SessionCore {
             const text = cleanText(result.text, loudness, cfg.silenceRms);
             if (text) {
               rec.t = text;
-              if (result.language) rec.l = result.language;
+              const lang = languageCode(result.language);
+              if (lang) rec.l = lang;
               rec.st = 'd';
             } else {
               rec.st = 's';
@@ -371,6 +372,7 @@ export class SessionCore {
     meta.failedChunks = tr.failedChunks;
     meta.pendingChunks = 0;
     if (tr.language) meta.language = tr.language;
+    meta.languages = tr.languages;
 
     if (tr.words === 0 && tr.failedChunks === 0) {
       // Silence only. Nothing to send.
@@ -464,6 +466,7 @@ export class SessionCore {
       audio_seconds: Math.round(meta.audioMs / 1000),
       word_count: meta.words,
       ...(meta.language ? { language: meta.language } : {}),
+      languages: meta.languages ?? [],
       incomplete,
       transcript_truncated: false,
       transcript,

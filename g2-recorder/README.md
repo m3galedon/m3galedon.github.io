@@ -78,6 +78,7 @@ Warnings stay visible even when the display is dimmed: no sound from the microph
   "audio_seconds": 3480,
   "word_count": 8412,
   "language": "en",
+  "languages": ["en", "ar", "hi"],
   "incomplete": false,
   "transcript_truncated": false,
   "transcript": "G2 recording: Board prep\nStarted: ...\n\n[00:00:00] ...",
@@ -116,6 +117,8 @@ Worker variables, in `worker/wrangler.jsonc`:
 | `STT_LANGUAGE` | empty | Empty detects the language per part; `en` forces English |
 | `SILENCE_RMS` | 120 | Loudness below which a part counts as silence |
 
+**Languages.** With `STT_LANGUAGE` empty (the default), the model detects the language of each part of about 30 seconds on its own, so a meeting that moves between English, Arabic, Hindi, Gujarati, Urdu, Malayalam, Tagalog and others is transcribed in each language's own script. The transcript header lists every language heard with its share, and stretches that are not in the main language are labelled, for example `[00:14:30] [Arabic] ...`. Limits to know: one part gets one language, so a sentence that switches mid-way is written in whichever dominates; widely spoken languages (English, Arabic, Hindi) come out better than smaller ones (Gujarati); spoken Urdu is often written as Hindi. The transcript is not translated; the receiver can do that.
+
 **Names the model should get right.** Add the repository secret `G2R_STT_PROMPT` with one short sentence that uses the names and terms as they should be spelled, for example "Meeting with Priya Raman and Okonkwo about the Harbourside fit-out." Keep it under about 100 words; the model ignores the rest. It is a secret rather than a setting in this file because the repository is public. Re-run the workflow after changing it.
 
 To use a different speech model (for example a larger Whisper or a hosted transcription API), set `STT_PROVIDER=openai-compatible`, `STT_API_BASE`, `STT_MODEL`, and the secret `STT_API_KEY`. No code change.
@@ -140,7 +143,7 @@ To use a different speech model (for example a larger Whisper or a hosted transc
 ## What has and has not been tested
 
 Tested here:
-- Worker logic: 28 unit tests (lifecycle, retries, waiting out a usage limit, silence, idle timeout, a 3-hour recording, the too-large fallback, deleted audio, transcript layout).
+- Worker logic: 30 unit tests (lifecycle, retries, waiting out a usage limit, silence, idle timeout, a 3-hour recording, the too-large fallback, deleted audio, transcript layout, mixed languages).
 - App logic: 37 unit tests (segmenting, offline queue, rollover, resume, discard, gestures, display text).
 - End to end on one machine: the real app code against the Worker in the local Workers runtime with real R2 and Durable Object storage, including the webhook signature, the connection and upload checks, the signed links, the WAV download and the idle timeout.
 - The app in the official Even Hub simulator (dev server build): start, dim, stop question, stop and result screens, the silent-microphone warning, and audio events reaching the server. The `.ehpk` packs cleanly with the official CLI.

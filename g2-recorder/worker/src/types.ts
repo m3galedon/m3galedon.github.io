@@ -28,6 +28,8 @@ export interface Meta {
   failedChunks: number;
   words: number;
   language?: string;
+  /** Every language heard, most-spoken first (codes such as "en", "ar", "hi"). */
+  languages?: string[];
   /** Set while transcription is paused until a usage limit resets. */
   waitingUntil?: number;
   waitingFor?: string;
@@ -83,7 +85,10 @@ export interface DeliveryPayload {
   duration_seconds: number;
   audio_seconds: number;
   word_count: number;
+  /** The main language, as a code such as "en". */
   language?: string;
+  /** Every language heard, most-spoken first. Non-main stretches are labelled in the transcript. */
+  languages: string[];
   incomplete: boolean;
   /** True when the transcript was cut to fit the receiver; the full text is at transcript_url. */
   transcript_truncated: boolean;

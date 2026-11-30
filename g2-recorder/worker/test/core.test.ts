@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { peakRms, wavFromPcm, wavHeader } from '../src/audio';
 import { DEFAULT_CONFIG, SessionCore, cleanText, type Bucket, type Config, type Deps, type Kv } from '../src/core';
 import type { Stt } from '../src/stt';
-import { buildTranscript, clock, human } from '../src/transcript';
+import { buildTranscript, clock, human, languageCode } from '../src/transcript';
 import type { ChunkRec, DeliverResult, DeliveryPayload, Meta } from '../src/types';
 import { SESSION_ID_RE, readKey, safeEqual } from '../src/util';
 
@@ -526,8 +526,8 @@ describe('transcript layout', () => {
   it('joins adjacent chunks and starts a new paragraph every two minutes', () => {
     const tr = buildTranscript(meta, [rec(0, 30, 'One.'), rec(30, 30, 'Two.'), rec(60, 30, 'Three.'), rec(90, 30, 'Four.'), rec(120, 30, 'Five.')]);
     expect(tr.paragraphs).toEqual([
-      { offsetMs: 0, text: 'One. Two. Three. Four.' },
-      { offsetMs: 120_000, text: 'Five.' },
+      { offsetMs: 0, text: 'One. Two. Three. Four.', lang: 'en' },
+      { offsetMs: 120_000, text: 'Five.', lang: 'en' },
     ]);
     expect(tr.words).toBe(5);
     expect(tr.language).toBe('en');
@@ -542,6 +542,39 @@ describe('transcript layout', () => {
     expect(tr.words).toBe(2);
     expect(tr.text).toContain('Length: 3m 50s (audio captured: 1m 30s)');
     expect(tr.text).toContain('Note: 1 segment(s) could not be transcribed');
+  });
+
+  it('labels stretches in another language and lists every language heard', () => {
+    const inLang = (offsetS: number, text: string, l: string): ChunkRec => ({ ...rec(offsetS, 30, text), l });
+    const tr = buildTranscript(meta, [
+      inLang(0, 'We agreed the rent.', 'en'),
+      inLang(30, 'And the handover date.', 'en'),
+      inLang(60, 'نبدأ يوم الأحد.', 'ar'),
+      inLang(90, 'ठीक है, चलिए।', 'hi'),
+      inLang(120, 'Back to the budget.', 'en'),
+    ]);
+    expect(tr.body).toBe(
+      [
+        '[00:00:00] We agreed the rent. And the handover date.',
+        '[00:01:00] [Arabic] نبدأ يوم الأحد.',
+        '[00:01:30] [Hindi] ठीक है, चलिए।',
+        '[00:02:00] Back to the budget.',
+      ].join('\n\n'),
+    );
+    expect(tr.language).toBe('en');
+    expect(tr.languages).toEqual(['en', 'ar', 'hi']);
+    expect(tr.text).toContain('Languages: English 60%, Arabic 20%, Hindi 20%');
+    expect(tr.words).toBe(18);
+  });
+
+  it('names a single language plainly and normalises what the model reports', () => {
+    const gu: ChunkRec = { ...rec(0, 30, 'કેમ છો?'), l: 'gu' };
+    expect(buildTranscript(meta, [gu]).text).toContain('Language: Gujarati');
+    expect(languageCode('Arabic')).toBe('ar');
+    expect(languageCode(' HI ')).toBe('hi');
+    expect(languageCode('gujarati')).toBe('gu');
+    expect(languageCode('yue')).toBe('yue');
+    expect(languageCode('')).toBeUndefined();
   });
 
   it('falls back to UTC for an unknown time zone', () => {
