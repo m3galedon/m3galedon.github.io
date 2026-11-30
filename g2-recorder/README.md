@@ -125,7 +125,9 @@ To use a different speech model (for example a larger Whisper or a hosted transc
 
 - Audio is 16 kHz mono PCM: about 115 MB per hour in R2.
 - Whisper large-v3-turbo on Workers AI is billed per audio minute: roughly 3 US cents per hour of audio at the time of writing, and silent parts are not billed because they are never sent. Check Cloudflare's current pricing.
-- One recording can hold 4000 parts (about a day). Longer ones roll over into a continuation.
+- **There is no fixed length limit.** One recording holds 4000 parts (about a day); anything longer continues by itself as a second recording marked "(continued)".
+- **Daily transcription allowance.** On Cloudflare's free plan, Workers AI gives a daily allowance that covers very roughly three and a half hours of audio. A longer recording is not cut short: when the model refuses for a usage limit, the server waits and retries (after 1, 5, 15, 30 minutes, then every few hours, for about 26 hours), so the rest is transcribed after the daily reset and the transcript is sent complete. The Workers paid plan removes the wait.
+- A very long transcript may be too big for the webhook; then the opening and a link are sent (see above).
 - On the Workers free plan, downloading a whole long recording as one WAV can hit the per-request limit. Use `?from=<part>&count=<parts>` on the audio link to fetch it in pieces.
 
 ## Privacy
@@ -137,7 +139,7 @@ To use a different speech model (for example a larger Whisper or a hosted transc
 ## What has and has not been tested
 
 Tested here:
-- Worker logic: 25 unit tests (lifecycle, retries, silence, idle timeout, a 3-hour recording, the too-large fallback, deleted audio, transcript layout).
+- Worker logic: 28 unit tests (lifecycle, retries, waiting out a usage limit, silence, idle timeout, a 3-hour recording, the too-large fallback, deleted audio, transcript layout).
 - App logic: 37 unit tests (segmenting, offline queue, rollover, resume, discard, gestures, display text).
 - End to end on one machine: the real app code against the Worker in the local Workers runtime with real R2 and Durable Object storage, including the webhook signature, the connection and upload checks, the signed links, the WAV download and the idle timeout.
 - The app in the official Even Hub simulator (dev server build): start, dim, stop question, stop and result screens, the silent-microphone warning, and audio events reaching the server. The `.ehpk` packs cleanly with the official CLI.

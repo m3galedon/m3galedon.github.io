@@ -28,6 +28,9 @@ export interface Meta {
   failedChunks: number;
   words: number;
   language?: string;
+  /** Set while transcription is paused until a usage limit resets. */
+  waitingUntil?: number;
+  waitingFor?: string;
   deliverAttempts: number;
   deliveredAt?: number;
   deliverError?: string;
@@ -51,6 +54,10 @@ export interface ChunkRec {
   l?: string;
   /** last error */
   e?: string;
+  /** not before: earliest time (epoch ms) of the next attempt */
+  nx?: number;
+  /** attempts refused for a usage limit (daily allowance, capacity) */
+  q?: number;
 }
 
 export interface CreateInput {
