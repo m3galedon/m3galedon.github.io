@@ -242,7 +242,7 @@ describe('session lifecycle', () => {
     const h = harness({
       stt: async (pcm) => {
         calls++;
-        if (pcm.length === 32_000 * 7) throw new Error('model overloaded');
+        if (pcm.length === 32_000 * 7) throw new Error('could not decode audio');
         return { text: 'fine.', language: 'en' };
       },
     });
@@ -260,6 +260,85 @@ describe('session lifecycle', () => {
     expect(h.delivered[0]!.incomplete).toBe(true);
     expect(h.delivered[0]!.transcript).toContain('could not be transcribed');
     expect(h.delivered[0]!.text).toContain('some audio could not be transcribed');
+  });
+
+  it('waits out a used-up daily allowance for hours, then finishes the whole recording', async () => {
+    // The model refuses everything until five hours from now, as when a daily quota resets.
+    const resetAt = T0 + 5 * 3_600_000;
+    let refused = 0;
+    const h = harness({
+      stt: async () => {
+        if (h.state.now < resetAt) {
+          refused++;
+          throw new Error('4006: you have used up your daily free allocation of 10,000 neurons');
+        }
+        return { text: 'finally transcribed.', language: 'en' };
+      },
+    });
+    await start(h);
+    for (let i = 0; i < 8; i++) await h.core.addChunk(T0 + i * 30_000, tone(1000, 6000));
+    await h.core.finish('stopped');
+
+    // First pass: every chunk is refused. The session pauses instead of giving up.
+    await h.core.alarm();
+    await h.core.alarm();
+    let meta = (await h.core.meta())!;
+    expect(meta.status).toBe('processing');
+    expect(meta.failedChunks).toBe(0);
+    expect(meta.pendingChunks).toBe(8);
+    expect(meta.waitingFor).toContain('daily free allocation');
+    expect(meta.waitingUntil).toBeGreaterThan(h.state.now);
+    expect(h.delivered).toHaveLength(0);
+
+    await h.drain(500);
+    meta = (await h.core.meta())!;
+    expect(meta.status).toBe('delivered');
+    expect(meta.failedChunks).toBe(0);
+    expect(meta.waitingUntil).toBeUndefined();
+    expect(h.state.now).toBeGreaterThanOrEqual(resetAt);
+    expect(h.state.now).toBeLessThan(resetAt + 3 * 3_600_000); // picked up within a few hours of the reset
+    expect(refused).toBeGreaterThan(8);
+    expect(h.delivered).toHaveLength(1);
+    expect(h.delivered[0]!.incomplete).toBe(false);
+    expect(h.delivered[0]!.transcript.match(/finally transcribed/g)).toHaveLength(8);
+  });
+
+  it('gives up on a usage limit only after more than a day, and says so', async () => {
+    const h = harness({ stt: async () => Promise.reject(new Error('429 too many requests')) });
+    await start(h);
+    await h.core.addChunk(T0, tone(1000, 6000));
+    await h.core.finish('stopped');
+    await h.drain(500);
+    const meta = (await h.core.meta())!;
+    expect(h.state.now - T0).toBeGreaterThan(24 * 3_600_000);
+    expect(meta.failedChunks).toBe(1);
+    expect(h.delivered[0]!.incomplete).toBe(true);
+  });
+
+  it('does not let one chunk that is waiting to retry hold up the others', async () => {
+    const order: string[] = [];
+    let firstTry = true;
+    const h = harness({
+      cfg: { batch: 1, concurrency: 1 },
+      stt: async (pcm) => {
+        const name = pcm.length === 32_000 ? 'A' : 'B';
+        if (name === 'A' && firstTry) {
+          firstTry = false;
+          order.push('A fails');
+          throw new Error('connection reset');
+        }
+        order.push(`${name} ok`);
+        return { text: `${name}.`, language: 'en' };
+      },
+    });
+    await start(h);
+    await h.core.addChunk(T0, tone(1000, 6000)); // A
+    await h.core.addChunk(T0 + 30_000, tone(2000, 6000)); // B
+    await h.core.finish('stopped');
+    await h.drain();
+    expect(order).toEqual(['A fails', 'B ok', 'A ok']);
+    // Transcribed out of order, but the transcript is still in time order.
+    expect(h.delivered[0]!.transcript).toMatch(/\[00:00:00\] A\.\n\n\[00:00:30\] B\./);
   });
 
   it('still reports when nothing could be transcribed, and re-runs on request', async () => {

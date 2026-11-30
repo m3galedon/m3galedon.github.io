@@ -33,6 +33,14 @@ export interface Config {
   batch: number;
   concurrency: number;
   maxAttempts: number;
+  /** Wait before retrying a chunk that failed for an ordinary reason. */
+  retryDelayMs: number;
+  /**
+   * Waits before retrying a chunk the model refused for a usage limit (daily
+   * allowance used up, capacity). Long enough to span a daily reset, so a long
+   * recording finishes on its own instead of losing its tail.
+   */
+  limitRetryDelaysMs: number[];
   /** Chunks whose loudest half second is below this RMS are treated as silence. */
   silenceRms: number;
   language?: string;
@@ -47,6 +55,9 @@ export const DEFAULT_CONFIG: Config = {
   batch: 6,
   concurrency: 3,
   maxAttempts: 4,
+  retryDelayMs: 10_000,
+  // 1m, 5m, 15m, 30m, then hourly-and-longer steps: about 26 hours in total.
+  limitRetryDelaysMs: [60_000, 300_000, 900_000, 1_800_000, 3_600_000, 7_200_000, 14_400_000, 21_600_000, 21_600_000, 21_600_000],
   silenceRms: 120,
   maxChunks: 4000,
   deliverBackoffMs: [15_000, 30_000, 60_000, 120_000, 300_000, 600_000, 1_200_000, 1_800_000, 3_600_000, 3_600_000],
@@ -68,6 +79,9 @@ export interface Deps {
 export type AddChunkResult =
   | { ok: true; chunks: number; audioMs: number }
   | { ok: false; reason: 'not_found' | 'closed' | 'too_many' };
+
+/** Errors that mean "try again later", not "this audio is bad": allowance used up, busy, rate limited. */
+const USAGE_LIMIT_RE = /\b(4006|3040|3036|429)\b|quota|allocation|neurons|capacity|rate.?limit|too many requests|overloaded/i;
 
 /** How much of a transcript is sent inline when the receiver rejects the full body as too large. */
 export const COMPACT_TRANSCRIPT_CHARS = 20_000;
@@ -267,8 +281,10 @@ export class SessionCore {
     const start = await this.meta();
     if (!start) return;
     const all = await this.d.kv.list<ChunkRec>('c:');
-    const pending = [...all.entries()].filter(([, c]) => c.st === 'p').slice(0, cfg.batch);
-    let hadError = false;
+    const startedAt = this.d.now();
+    // Chunks waiting out a retry delay are skipped, so one slow chunk never holds up the rest.
+    const pending = [...all.entries()].filter(([, c]) => c.st === 'p' && (c.nx ?? 0) <= startedAt).slice(0, cfg.batch);
+    let limitError: string | undefined;
 
     await pool(pending, cfg.concurrency, async ([key, rec]) => {
       try {
@@ -294,11 +310,22 @@ export class SessionCore {
           }
         }
       } catch (e) {
-        hadError = true;
-        rec.a += 1;
-        rec.e = errorMessage(e).slice(0, 200);
-        if (rec.a >= cfg.maxAttempts) rec.st = 'f';
+        const message = errorMessage(e);
+        rec.e = message.slice(0, 200);
+        if (USAGE_LIMIT_RE.test(message)) {
+          // Nothing wrong with the audio: the model is out of allowance or busy. Wait, possibly for hours.
+          rec.q = (rec.q ?? 0) + 1;
+          const wait = cfg.limitRetryDelaysMs[rec.q - 1];
+          if (wait === undefined) rec.st = 'f';
+          else rec.nx = this.d.now() + wait;
+          limitError = rec.e;
+        } else {
+          rec.a += 1;
+          if (rec.a >= cfg.maxAttempts) rec.st = 'f';
+          else rec.nx = this.d.now() + cfg.retryDelayMs;
+        }
       }
+      if (rec.st !== 'p') delete rec.nx;
       await this.d.kv.put(key, rec);
     });
 
@@ -306,14 +333,28 @@ export class SessionCore {
     const meta = await this.meta();
     if (!meta || meta.status !== 'processing') return;
 
-    const remaining = [...all.values()].filter((c) => c.st === 'p').length;
-    meta.pendingChunks = remaining;
+    const stillPending = [...all.values()].filter((c) => c.st === 'p');
+    meta.pendingChunks = stillPending.length;
     meta.failedChunks = [...all.values()].filter((c) => c.st === 'f').length;
-    if (remaining > 0) {
-      await this.save(meta, false);
-      await this.d.setAlarm(this.d.now() + (hadError ? 10_000 : 0));
+    if (stillPending.length > 0) {
+      const now = this.d.now();
+      // Run again at once if anything is ready; otherwise sleep until the first retry is due.
+      const next = Math.max(now, Math.min(...stillPending.map((c) => c.nx ?? 0)));
+      const wasWaiting = meta.waitingUntil !== undefined;
+      if (next > now + 30_000 && limitError) {
+        meta.waitingUntil = next;
+        meta.waitingFor = limitError;
+      } else if (next <= now) {
+        delete meta.waitingUntil;
+        delete meta.waitingFor;
+      }
+      // The session list shows status only; refresh it when a long wait starts or ends.
+      await this.save(meta, wasWaiting !== (meta.waitingUntil !== undefined));
+      await this.d.setAlarm(next);
       return;
     }
+    delete meta.waitingUntil;
+    delete meta.waitingFor;
     await this.finalize(meta, [...all.values()]);
   }
 
