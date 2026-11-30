@@ -20,7 +20,9 @@
         <p id="detail" class="detail"></p>
         <p id="warn" class="warn" hidden></p>
         <input id="title" type="text" maxlength="120" placeholder="Name this recording (optional)" autocomplete="off" />
+        <p id="error-detail" class="note" hidden></p>
         <button id="action" class="primary" disabled>Start recording</button>
+        <button id="discard" hidden>Discard this recording</button>
         <p class="hint">On the glasses: tap to start, double tap then tap to stop.</p>
       </section>
 
@@ -55,6 +57,7 @@
         <button id="test-delivery">Send a test to the webhook</button>
         <p id="delivery-note" class="note"></p>
       </details>
+      <p id="version" class="note"></p>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>

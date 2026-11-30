@@ -30,6 +30,7 @@ interface Settings {
 }
 
 const BUILT_IN_WORKER_URL: string = (import.meta.env.VITE_WORKER_URL as string | undefined) ?? '';
+declare const __APP_VERSION__: string;
 const KEY_SETTINGS = 'g2r.settings';
 const KEY_ACTIVE = 'g2r.active';
 // Development only (vite dev server): prefill the token so the simulator can run unattended.
@@ -215,6 +216,8 @@ const PHASE_LABEL: Record<RecorderState['phase'], string> = {
 };
 
 let lastPhase: RecorderState['phase'] = 'idle';
+/** The Discard button needs a second tap within a few seconds, so it cannot be hit by accident. */
+let armedDiscardUntil = 0;
 
 function render(): void {
   const s = recorder.state;
@@ -246,6 +249,17 @@ function render(): void {
   const warn = warnings(s);
   $('warn').textContent = warn.join('\n');
   $('warn').hidden = warn.length === 0;
+
+  // The phone has room for the real reason an upload failed; the glasses only say "Offline".
+  const reason = s.phase === 'recording' || s.phase === 'stopping' ? s.upload.lastError : null;
+  $('error-detail').textContent = reason ? `Reason: ${reason}` : '';
+  $('error-detail').hidden = !reason;
+
+  const discard = $<HTMLButtonElement>('discard');
+  const canDiscard = s.phase === 'stopping' || (s.phase === 'recording' && s.upload.lastError !== null);
+  discard.hidden = !canDiscard;
+  if (!canDiscard) armedDiscardUntil = 0;
+  discard.textContent = Date.now() < armedDiscardUntil ? 'Tap again to discard' : 'Discard this recording';
 
   const button = $<HTMLButtonElement>('action');
   button.disabled = !configured() || s.phase === 'stopping' || s.phase === 'processing';
@@ -366,15 +380,30 @@ async function saveSettings(): Promise<void> {
     note.textContent = 'Saved. Add both the address and the token to finish.';
     return;
   }
-  note.textContent = 'Saved. Checking the connection…';
-  try {
-    await api.health();
-    await api.list(1); // proves the token, not just the address
-    note.textContent = 'Connected.';
-    void refreshList();
-  } catch (e) {
-    note.textContent = e instanceof Error ? e.message : 'Could not reach the server.';
+  // Three separate checks, so a failure says which part of the link is broken.
+  const steps: Array<[string, () => Promise<unknown>]> = [
+    ['Reach the server', () => api.health()],
+    ['Token accepted', () => api.list(1)],
+    ['Upload audio (1 MB)', async () => {
+      const sent = 1_000_000;
+      const got = await api.testUpload(sent);
+      if (got !== sent) throw new Error(`server received ${got} of ${sent} bytes`);
+    }],
+  ];
+  const lines: string[] = [];
+  for (const [label, run] of steps) {
+    note.textContent = [...lines, `${label}: checking…`].join('\n');
+    try {
+      await run();
+      lines.push(`${label}: OK`);
+    } catch (e) {
+      lines.push(`${label}: FAILED. ${e instanceof Error ? e.message : String(e)}`);
+      note.textContent = lines.join('\n');
+      return;
+    }
   }
+  note.textContent = `Connected.\n${lines.join('\n')}`;
+  void refreshList();
 }
 
 async function testDelivery(): Promise<void> {
@@ -414,6 +443,16 @@ async function boot(): Promise<void> {
   $('save').onclick = () => void saveSettings();
   $('refresh').onclick = () => void refreshList();
   $('test-delivery').onclick = () => void testDelivery();
+  $('discard').onclick = () => {
+    if (Date.now() < armedDiscardUntil) {
+      armedDiscardUntil = 0;
+      void recorder.discard();
+    } else {
+      armedDiscardUntil = Date.now() + 5000;
+      render();
+    }
+  };
+  $('version').textContent = `Version ${__APP_VERSION__}`;
 
   if (bridge) {
     // The host reports the launch source once, shortly after load; it can arrive before or after set-up below.

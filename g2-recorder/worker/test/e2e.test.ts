@@ -249,6 +249,11 @@ describe('the connection test', () => {
     expect(hook.signature).toBe(`sha256=${createHmac('sha256', HOOK_TOKEN).update(hook.raw).digest('hex')}`);
   });
 
+  it('accepts an audio-sized binary upload on the check route and stores nothing', async () => {
+    expect(await new Api(BASE, APP_TOKEN).testUpload(1_000_000)).toBe(1_000_000);
+    expect((await fetch(`${BASE}/v1/upload-test`, { method: 'PUT', body: new Uint8Array(10) })).status).toBe(401);
+  });
+
   it('needs the app token', async () => {
     expect((await fetch(`${BASE}/v1/delivery-test`, { method: 'POST' })).status).toBe(401);
   });

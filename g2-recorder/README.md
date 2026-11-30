@@ -39,7 +39,7 @@ You need a Cloudflare account (Workers, R2 and Workers AI enabled) and a develop
 3. In this repository: Settings, Secrets and variables, Actions. Add the secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` and `G2R_APP_TOKEN`. To have transcripts delivered, also add `G2R_WEBHOOK_URL` and `G2R_WEBHOOK_TOKEN`.
 4. Run the workflow **G2 Session Recorder** on `main` (Actions tab, Run workflow). It deploys the Worker, then builds `session-recorder.ehpk` for that Worker's address. Download it from the run's Artifacts.
 5. Upload the `.ehpk` at hub.evenrealities.com as a new app (or `npx evenhub create session-recorder.ehpk --name "Session Recorder" --tagline "Long recordings, transcribed"` after `npx evenhub login`). A build that is never promoted stays private to your developer account. Install it from the Even app. If your app version only offers beta installs, promote the build to beta with yourself as the only tester (`npx evenhub testers add <your email>`, `npx evenhub promote 0.1.0 --to beta`), then install it under Me, Beta tester.
-6. Open the app on the phone once, open Settings, paste the app token, Save. It should say "Connected".
+6. Open the app on the phone once, open Settings, paste the app token, Save. It runs three checks (reach the server, token accepted, upload 1 MB of audio) and should end with "Connected". If one fails, the line says which and why.
 7. Still in Settings, tap **Send a test to the webhook**. "Delivered: the webhook answered 200" means the address and token are right. The test message is marked `"test": true` and carries no transcript.
 
 Prefer the command line? From `worker/`: `npx wrangler r2 bucket create g2-recorder`, `npx wrangler deploy`, `npx wrangler secret put APP_TOKEN`. From `app/`: `VITE_WORKER_URL=https://<your worker> npm run build && npm run pack`.
@@ -57,7 +57,7 @@ Prefer the command line? From `worker/`: `npx wrangler r2 bucket create g2-recor
 
 The phone screen has the same Start and Stop button, an optional name for the recording, the list of past recordings (read a transcript, send it again), and the settings.
 
-Warnings stay visible even when the display is dimmed: no sound from the microphone, offline, or a rejected token.
+Warnings stay visible even when the display is dimmed: no sound from the microphone, offline, or a rejected token. The phone screen also shows the exact reason an upload failed, and a **Discard this recording** button (two taps) if a recording cannot be saved.
 
 ## What the webhook receives
 
@@ -138,8 +138,8 @@ To use a different speech model (for example a larger Whisper or a hosted transc
 
 Tested here:
 - Worker logic: 25 unit tests (lifecycle, retries, silence, idle timeout, a 3-hour recording, the too-large fallback, deleted audio, transcript layout).
-- App logic: 36 unit tests (segmenting, offline queue, rollover, resume, gestures, display text).
-- End to end on one machine: the real app code against the Worker in the local Workers runtime with real R2 and Durable Object storage, including the webhook signature, the connection test, the signed links, the WAV download and the idle timeout.
+- App logic: 37 unit tests (segmenting, offline queue, rollover, resume, discard, gestures, display text).
+- End to end on one machine: the real app code against the Worker in the local Workers runtime with real R2 and Durable Object storage, including the webhook signature, the connection and upload checks, the signed links, the WAV download and the idle timeout.
 - The app in the official Even Hub simulator (dev server build): start, dim, stop question, stop and result screens, the silent-microphone warning, and audio events reaching the server. The `.ehpk` packs cleanly with the official CLI.
 
 Not tested, because it needs the hardware or a Cloudflare account:

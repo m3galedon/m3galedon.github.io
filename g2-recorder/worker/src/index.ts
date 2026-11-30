@@ -220,6 +220,14 @@ async function route(req: Request, env: Env, url: URL): Promise<Response> {
     return json({ error: 'method_not_allowed' }, 405);
   }
 
+  if (path === '/v1/upload-test') {
+    // Proves an audio-sized binary upload gets from the app to here. Nothing is stored.
+    if (!app) return json({ error: 'unauthorized' }, 401);
+    if (method !== 'PUT') return json({ error: 'method_not_allowed' }, 405);
+    const body = await req.arrayBuffer();
+    return json({ ok: true, bytes: body.byteLength });
+  }
+
   if (path === '/v1/delivery-test') {
     // Lets the owner check the webhook address and token from the app, without recording anything.
     if (!app) return json({ error: 'unauthorized' }, 401);
