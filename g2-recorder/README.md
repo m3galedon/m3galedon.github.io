@@ -114,8 +114,10 @@ Worker variables, in `worker/wrangler.jsonc`:
 | `STT_PROVIDER` | `workers-ai` | Or `openai-compatible` for any service with the OpenAI transcription API |
 | `STT_MODEL` | `@cf/openai/whisper-large-v3-turbo` | Model name for the chosen provider |
 | `STT_LANGUAGE` | empty | Empty detects the language per part; `en` forces English |
-| `STT_PROMPT` | empty | Names and jargon to spell correctly, as one short sentence |
+| `STT_PROMPT` | empty | Public jargon to spell correctly, as one short sentence. Not for people's names: this file is public |
 | `SILENCE_RMS` | 120 | Loudness below which a part counts as silence |
+
+**Names to spell correctly are a secret, never code.** Add the repository secret `G2R_STT_NAMES` with one name per line (commas also work). The next deploy copies it into the Worker secret `STT_NAMES`, and the Worker adds it to the speech model's prompt as `Names: A, B, C.` after `STT_PROMPT`. The list is never written to the repository, the logs, the `/health` answer or the webhook. Whisper reads only about 800 characters of prompt, so names past that are left out; put the most important first. To change the list, edit the secret and run the workflow. To remove it, delete the secret and run `npx wrangler secret delete STT_NAMES` from `worker/` (an empty secret leaves the Worker's copy unchanged).
 
 To use a different speech model (for example a larger Whisper or a hosted transcription API), set `STT_PROVIDER=openai-compatible`, `STT_API_BASE`, `STT_MODEL`, and the secret `STT_API_KEY`. No code change.
 
@@ -132,6 +134,7 @@ To use a different speech model (for example a larger Whisper or a hosted transc
 
 ## Privacy
 
+- The names list lives only in the `G2R_STT_NAMES` repository secret and the Worker secret `STT_NAMES`. Secrets are encrypted, hidden from logs, and not given to workflows run from forks.
 - The app token is entered on the phone and stored by the Even app. It is never in this repository or in the package.
 - The Worker address is injected at build time from the workflow, so it is not in the source either. It is inside the built `.ehpk`, and workflow artifacts of a public repository can be downloaded by any signed-in GitHub user. The address alone gives no access: every route except `/health` needs the token.
 - Recordings contain other people's voices. Tell them you are recording where that is required.

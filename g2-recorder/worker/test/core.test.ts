@@ -4,7 +4,7 @@ import { DEFAULT_CONFIG, SessionCore, cleanText, type Bucket, type Config, type 
 import type { Stt } from '../src/stt';
 import { buildTranscript, clock, human } from '../src/transcript';
 import type { ChunkRec, DeliverResult, DeliveryPayload, Meta } from '../src/types';
-import { SESSION_ID_RE, readKey, safeEqual } from '../src/util';
+import { MAX_PROMPT_CHARS, SESSION_ID_RE, buildSttPrompt, readKey, safeEqual } from '../src/util';
 
 const ID = '20261129T184500Z-ab12cd34';
 const T0 = 1_796_000_000_000;
@@ -547,5 +547,34 @@ describe('transcript layout', () => {
   it('falls back to UTC for an unknown time zone', () => {
     const tr = buildTranscript({ ...meta, tz: 'Not/AZone' }, [rec(0, 10, 'Hi.')]);
     expect(tr.text).toContain('(UTC)');
+  });
+});
+
+describe('speech model prompt with the private names list', () => {
+  it('is empty when neither the prompt nor the names are set', () => {
+    expect(buildSttPrompt(undefined, undefined)).toBeUndefined();
+    expect(buildSttPrompt('  ', ' \n , ')).toBeUndefined();
+  });
+
+  it('keeps the public prompt unchanged when there are no names', () => {
+    expect(buildSttPrompt('KEZAD, KNX.', undefined)).toBe('KEZAD, KNX.');
+  });
+
+  it('accepts commas, semicolons and new lines, trims and drops repeats', () => {
+    expect(buildSttPrompt(undefined, ' Alpha One,Bravo;\r\nCharlie  Two\nAlpha One\n')).toBe('Names: Alpha One, Bravo, Charlie Two.');
+  });
+
+  it('appends the names after the public prompt', () => {
+    expect(buildSttPrompt('KEZAD, KNX.', 'Alpha\nBravo')).toBe('KEZAD, KNX. Names: Alpha, Bravo.');
+  });
+
+  it('stays under the cap and never cuts a name in half', () => {
+    const names = Array.from({ length: 200 }, (_, i) => `Person${i} Surname${i}`).join('\n');
+    const out = buildSttPrompt('Jargon.', names)!;
+    expect(out.length).toBeLessThanOrEqual(MAX_PROMPT_CHARS);
+    expect(out.endsWith('.')).toBe(true);
+    const listed = out.replace(/^Jargon\. Names: /, '').replace(/\.$/, '').split(', ');
+    for (const n of listed) expect(n).toMatch(/^Person\d+ Surname\d+$/);
+    expect(listed.length).toBeGreaterThan(10);
   });
 });
