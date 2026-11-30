@@ -14,6 +14,8 @@ name: G2 Session Recorder
 # Repository variables (same page, Variables tab), all optional:
 #   G2R_WORKER_URL            the Worker address, if you want packages built without deploying
 #   G2R_PACKAGE_ID            Even Hub package id (default com.m3galedon.sessionrecorder)
+#   G2R_AUDIO_RETENTION_DAYS  delete recorded audio after this many days (default 30; 0 keeps it forever).
+#                             Transcripts are always kept.
 
 on:
   push:
@@ -137,6 +139,23 @@ jobs:
           done
           if [ -z "$APP_TOKEN" ]; then
             echo "::warning::G2R_APP_TOKEN is not set. The Worker refuses all requests until it has an APP_TOKEN."
+          fi
+
+      - name: Delete old audio automatically
+        if: steps.creds.outputs.ready == 'true'
+        working-directory: g2-recorder/worker
+        env:
+          DAYS: ${{ vars.G2R_AUDIO_RETENTION_DAYS || '30' }}
+        run: |
+          # One storage rule, re-created on every deploy so a changed number of days takes effect.
+          # It covers only the audio/ prefix: transcripts and the session index are never touched.
+          npx wrangler r2 bucket lifecycle remove g2-recorder --name expire-audio > /dev/null 2>&1 || true
+          if [ "$DAYS" = "0" ]; then
+            echo "Audio is kept forever (G2R_AUDIO_RETENTION_DAYS is 0)."
+          elif npx wrangler r2 bucket lifecycle add g2-recorder expire-audio audio/ --expire-days "$DAYS" --force; then
+            echo "Audio is deleted after $DAYS days; transcripts are kept." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::Could not set the auto-delete rule for audio. The Worker is deployed; audio is being kept."
           fi
 
   package:

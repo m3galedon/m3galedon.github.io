@@ -214,6 +214,9 @@ export class SessionCore {
     if (stage === 'transcribe') {
       const all = await this.d.kv.list<ChunkRec>('c:');
       if (all.size === 0) return meta;
+      // Old audio is deleted by a storage rule. Re-running then would replace a good
+      // transcript with "could not be transcribed", so leave everything as it is.
+      if (!(await this.audioAvailable())) return meta;
       for (const [key, rec] of all) {
         await this.d.kv.put(key, { s: rec.s, d: rec.d, b: rec.b, st: 'p', a: 0 } satisfies ChunkRec);
       }
@@ -229,6 +232,14 @@ export class SessionCore {
     await this.save(meta, true);
     await this.d.setAlarm(now);
     return meta;
+  }
+
+  /** False once the recording's audio has been removed from storage (auto-delete of old audio). */
+  async audioAvailable(): Promise<boolean> {
+    const meta = await this.meta();
+    const first = (await this.chunkList())[0];
+    if (!meta || !first) return false;
+    return (await this.d.bucket.get(chunkKey(meta.id, first.s))) !== null;
   }
 
   async chunkList(): Promise<Array<{ s: number; b: number }>> {

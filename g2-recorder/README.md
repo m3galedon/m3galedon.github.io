@@ -119,7 +119,7 @@ Worker variables, in `worker/wrangler.jsonc`:
 
 To use a different speech model (for example a larger Whisper or a hosted transcription API), set `STT_PROVIDER=openai-compatible`, `STT_API_BASE`, `STT_MODEL`, and the secret `STT_API_KEY`. No code change.
 
-Audio is kept in R2 until you delete it. To expire it automatically, add an R2 lifecycle rule for the `audio/` prefix. Transcripts live under `transcripts/` and are not affected.
+**Old audio is deleted automatically.** Each deploy sets one R2 lifecycle rule that removes objects under `audio/` after 30 days. Transcripts (`transcripts/`) and the session list are never deleted. Change the number with the repository variable `G2R_AUDIO_RETENTION_DAYS`; `0` keeps audio forever. After the audio is gone, the audio link answers 410, the transcript link and "Send again" keep working, and a re-transcribe request is refused so the existing transcript is not lost.
 
 ## Costs and limits
 
@@ -137,7 +137,7 @@ Audio is kept in R2 until you delete it. To expire it automatically, add an R2 l
 ## What has and has not been tested
 
 Tested here:
-- Worker logic: 24 unit tests (lifecycle, retries, silence, idle timeout, a 3-hour recording, the too-large fallback, transcript layout).
+- Worker logic: 25 unit tests (lifecycle, retries, silence, idle timeout, a 3-hour recording, the too-large fallback, deleted audio, transcript layout).
 - App logic: 36 unit tests (segmenting, offline queue, rollover, resume, gestures, display text).
 - End to end on one machine: the real app code against the Worker in the local Workers runtime with real R2 and Durable Object storage, including the webhook signature, the connection test, the signed links, the WAV download and the idle timeout.
 - The app in the official Even Hub simulator (dev server build): start, dim, stop question, stop and result screens, the silent-microphone warning, and audio events reaching the server. The `.ehpk` packs cleanly with the official CLI.

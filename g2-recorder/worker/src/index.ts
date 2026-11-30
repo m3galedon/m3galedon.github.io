@@ -81,6 +81,9 @@ export class SessionDO extends DurableObject<Env> {
   chunkList(): Promise<Array<{ s: number; b: number }>> {
     return this.core().chunkList();
   }
+  audioAvailable(): Promise<boolean> {
+    return this.core().audioAvailable();
+  }
 
   override async alarm(): Promise<void> {
     try {
@@ -293,6 +296,9 @@ async function route(req: Request, env: Env, url: URL): Promise<Response> {
     if (body.stage !== 'transcribe' && body.stage !== 'deliver') {
       return json({ error: 'bad_request', hint: 'stage must be "transcribe" or "deliver"' }, 400);
     }
+    if (body.stage === 'transcribe' && (await session.status()) && !(await session.audioAvailable())) {
+      return json({ error: 'audio_expired', hint: 'the audio was deleted; the existing transcript is kept' }, 409);
+    }
     const meta = await session.retry(body.stage);
     return meta ? json({ session: publicMeta(meta, env) }) : json({ error: 'not_found' }, 404);
   }
@@ -312,6 +318,9 @@ async function route(req: Request, env: Env, url: URL): Promise<Response> {
   if (rest === 'audio.wav' && method === 'GET') {
     let chunks = await session.chunkList();
     if (chunks.length === 0) return json({ error: 'not_found' }, 404);
+    if (!(await session.audioAvailable())) {
+      return json({ error: 'audio_expired', hint: 'old audio is deleted automatically; the transcript is kept' }, 410);
+    }
     // Optional window, in chunks (~30 s each), for plans with a low subrequest limit.
     const from = clampInt(url.searchParams.get('from') ?? undefined, 0, 0, chunks.length);
     const count = clampInt(url.searchParams.get('count') ?? undefined, chunks.length, 1, chunks.length);

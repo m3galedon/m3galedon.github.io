@@ -370,6 +370,30 @@ describe('session lifecycle', () => {
     expect(n).toBe(2);
   });
 
+  it('keeps the transcript when asked to re-transcribe audio that has been deleted', async () => {
+    const h = harness();
+    await start(h);
+    await h.core.addChunk(T0, tone(10_000, 6000));
+    await h.core.finish('stopped');
+    await h.drain();
+    const before = h.text(`transcripts/${ID}.txt`);
+    expect(await h.core.audioAvailable()).toBe(true);
+
+    for (const key of [...h.objects.keys()]) if (key.startsWith('audio/')) h.objects.delete(key); // the 30-day rule ran
+    expect(await h.core.audioAvailable()).toBe(false);
+    const meta = await h.core.retry('transcribe');
+    await h.drain();
+
+    expect(meta?.status).toBe('delivered');
+    expect(h.text(`transcripts/${ID}.txt`)).toBe(before);
+    expect(h.delivered).toHaveLength(1);
+    // Sending the kept transcript again still works.
+    await h.core.retry('deliver');
+    await h.drain();
+    expect(h.delivered).toHaveLength(2);
+    expect(h.delivered[1]!.transcript).toBe(before);
+  });
+
   it('stops at transcribed when no webhook is configured', async () => {
     const h = harness({ deliver: null });
     await start(h);
