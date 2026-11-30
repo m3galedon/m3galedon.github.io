@@ -17,6 +17,19 @@ import { SESSION_ID_RE, VERSION, buildSttPrompt, chunkKey, clampInt, errorMessag
 
 const MAX_CHUNK_BYTES = 4 * 1024 * 1024; // ~2 minutes of audio; the app sends ~30 s
 
+/**
+ * Private spelling list (names and terms), written by the daily vocabulary sync
+ * with the app token. It is only ever read into the speech model's prompt: no
+ * route returns its contents, and it is never logged.
+ */
+const VOCABULARY_KEY = 'private/vocabulary.txt';
+const MAX_VOCABULARY_BYTES = 64 * 1024;
+
+async function readVocabulary(bucket: R2Bucket): Promise<string> {
+  const obj = await bucket.get(VOCABULARY_KEY);
+  return obj ? obj.text() : '';
+}
+
 export interface Env extends SttEnv {
   BUCKET: R2Bucket;
   SESSION: DurableObjectNamespace<SessionDO>;
@@ -51,6 +64,7 @@ export class SessionDO extends DurableObject<Env> {
     const env = this.env;
     const storage = this.ctx.storage;
     const webhook = env.DELIVERY_WEBHOOK_URL;
+    let vocabulary: Promise<string> | undefined;
     return new SessionCore({
       kv: {
         get: (key) => storage.get(key),
@@ -58,7 +72,15 @@ export class SessionDO extends DurableObject<Env> {
         list: (prefix) => storage.list({ prefix }),
       },
       bucket: env.BUCKET,
-      stt: () => makeStt(env),
+      stt: () => {
+        const base = makeStt(env);
+        return async (pcm, opts) => {
+          // Read once per run: the list changes at most daily. The STT_NAMES secret comes first.
+          vocabulary ??= readVocabulary(env.BUCKET).catch(() => '');
+          const prompt = buildSttPrompt(env.STT_PROMPT, `${env.STT_NAMES ?? ''}\n${await vocabulary}`);
+          return base(pcm, { ...opts, ...(prompt ? { prompt } : {}) });
+        };
+      },
       deliver: webhook ? (payload) => deliverWebhook(webhook, env.DELIVERY_WEBHOOK_TOKEN, payload) : undefined,
       links: async (meta) => {
         const k = await readKey(env.APP_TOKEN ?? '', meta.id);
@@ -106,7 +128,7 @@ export class SessionDO extends DurableObject<Env> {
 
 const CORS: Record<string, string> = {
   'access-control-allow-origin': '*',
-  'access-control-allow-methods': 'GET,POST,PUT,OPTIONS',
+  'access-control-allow-methods': 'GET,POST,PUT,DELETE,OPTIONS',
   'access-control-allow-headers': 'authorization,content-type',
   'access-control-max-age': '86400',
 };
@@ -226,6 +248,27 @@ async function route(req: Request, env: Env, url: URL): Promise<Response> {
       return json({ session: publicMeta(meta, env) }, 201);
     }
     return json({ error: 'method_not_allowed' }, 405);
+  }
+
+  if (path === '/v1/vocabulary') {
+    // Replace (PUT) or clear (DELETE) the private spelling list. GET says only how many entries it has.
+    if (!app) return json({ error: 'unauthorized' }, 401);
+    if (method === 'GET') {
+      const obj = await env.BUCKET.get(VOCABULARY_KEY);
+      const entries = obj ? (await obj.text()).split(/[,;\n\r]+/).filter((e) => e.trim()).length : 0;
+      return json({ entries, updatedAt: obj?.uploaded.toISOString() ?? null });
+    }
+    if (method === 'DELETE') {
+      await env.BUCKET.delete(VOCABULARY_KEY);
+      return json({ ok: true, entries: 0 });
+    }
+    if (method !== 'PUT') return json({ error: 'method_not_allowed' }, 405);
+    const text = await req.text();
+    if (new TextEncoder().encode(text).length > MAX_VOCABULARY_BYTES) {
+      return json({ error: 'too_large', hint: `at most ${MAX_VOCABULARY_BYTES} bytes` }, 413);
+    }
+    await env.BUCKET.put(VOCABULARY_KEY, text, { httpMetadata: { contentType: 'text/plain; charset=utf-8' } });
+    return json({ ok: true, entries: text.split(/[,;\n\r]+/).filter((e) => e.trim()).length });
   }
 
   if (path === '/v1/upload-test') {
