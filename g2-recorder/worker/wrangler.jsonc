@@ -24,7 +24,9 @@
     "STT_MODEL": "@cf/openai/whisper-large-v3-turbo",
     // Leave empty to auto-detect the language per chunk. Set "en" to force English.
     "STT_LANGUAGE": "",
-    // Names and jargon the model should spell correctly, as one short sentence.
+    // Public jargon the model should spell correctly, as one short sentence.
+    // Never put people's names here: this file is public. Names go in the
+    // STT_NAMES secret (GitHub secret G2R_STT_NAMES), see below.
     "STT_PROMPT": "",
     // Chunks quieter than this (0 to 32768) are treated as silence and skipped.
     "SILENCE_RMS": "120"
@@ -35,4 +37,5 @@
   //   DELIVERY_WEBHOOK_URL    optional: where finished transcripts are POSTed
   //   DELIVERY_WEBHOOK_TOKEN  optional: sent as a Bearer token and used to sign the body
   //   STT_API_KEY             optional: only for STT_PROVIDER=openai-compatible
+  //   STT_NAMES               optional: private names to spell correctly, one per line
 }
